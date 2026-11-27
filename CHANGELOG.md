@@ -6,6 +6,14 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-27
+
+### Added
+- Album art in the popup, next to the title and artist; the Spotify logo is shown
+  while it loads or if it is unavailable ([#3](https://github.com/craig-sparks/cosmic-spotify-applet/issues/3)).
+- `justfile` with `build`, `test`, `install`, `reload` and `uninstall` recipes
+  ([#2](https://github.com/craig-sparks/cosmic-spotify-applet/issues/2)).
+
 ## [0.1.0] - 2026-11-27
 
 First release.
@@ -21,5 +29,6 @@ First release.
 - Mute sets Spotify's own volume to 0 and restores the previous level.
 - Event-driven updates from D-Bus signals; follows Spotify starting and quitting.
 
-[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/craig-sparks/cosmic-spotify-applet/releases/tag/v0.1.0

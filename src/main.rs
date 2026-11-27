@@ -1,13 +1,15 @@
+mod art;
 mod mpris;
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use cosmic::app::{Core, Task};
 use cosmic::iced::widget::{Column, Row};
 use cosmic::iced::window::Id;
 use cosmic::iced::{Alignment, Length, Rectangle, Subscription};
 use cosmic::surface::action::{app_popup, destroy_popup};
-use cosmic::widget::{button, icon, text};
+use cosmic::widget::{button, icon, image, text};
 use cosmic::Element;
 
 use mpris::{Command, NowPlaying};
@@ -25,9 +27,23 @@ const SCROLL_HOLD_STEPS: usize = 8;
 const SCROLL_SEPARATOR: &str = "   •   ";
 /// Pill height as a fraction of the panel's applet height (centred vertically).
 const PILL_HEIGHT_FRACTION: f32 = 0.9;
+/// Size of the album art in the popup, in logical pixels.
+const POPUP_ART_SIZE: f32 = 96.0;
+/// Forget cached album art once this many covers are stored.
+const ART_CACHE_MAX: usize = 20;
+/// After a failed download, wait this long before trying the same URL again.
+const ART_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 fn main() -> cosmic::iced::Result {
     cosmic::applet::run::<SpotifyApplet>(())
+}
+
+/// What we know about the album art at one URL.
+#[derive(Debug)]
+enum ArtState {
+    Loaded(image::Handle),
+    /// Download or decoding failed at this time; retried after `ART_RETRY_AFTER`.
+    Failed { at: Instant },
 }
 
 #[derive(Default)]
@@ -40,6 +56,10 @@ struct SpotifyApplet {
     volume_before_mute: Option<f64>,
     /// Scroll steps since the current label started its loop.
     scroll_step: usize,
+    /// Album art by URL. A missing key means we haven't tried that URL yet.
+    art_cache: HashMap<String, ArtState>,
+    /// URL currently being downloaded, to avoid starting the same download twice.
+    art_loading: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +68,10 @@ enum Message {
     Control(Command),
     ToggleMute,
     ScrollTick,
+    /// Periodic retry while the current track's art has failed to load.
+    RetryArt,
+    /// Album art download finished: (url, image or `None` on failure).
+    ArtLoaded(String, Option<image::Handle>),
     PopupClosed(Id),
     Surface(cosmic::surface::Action<Message>),
 }
@@ -75,6 +99,31 @@ mod tests {
         assert_eq!(marquee("abc", 1), format!("bc{SCROLL_SEPARATOR}a"));
         // A full loop returns to the start; multi-byte chars are handled per char.
         assert_eq!(marquee("é—x", 3 + sep_len), format!("é—x{SCROLL_SEPARATOR}"));
+    }
+
+    /// An applet whose current track has art at `url`, with `state` already cached for it.
+    fn applet_with_art(url: &str, state: ArtState) -> SpotifyApplet {
+        let mut applet = SpotifyApplet {
+            now_playing: Some(NowPlaying { art_url: Some(url.into()), ..Default::default() }),
+            ..Default::default()
+        };
+        applet.art_cache.insert(url.into(), state);
+        applet
+    }
+
+    #[test]
+    fn recent_art_failure_is_not_retried() {
+        let mut applet = applet_with_art("https://x/a", ArtState::Failed { at: Instant::now() });
+        let _ = applet.request_art();
+        assert_eq!(applet.art_loading, None);
+    }
+
+    #[test]
+    fn old_art_failure_is_retried() {
+        let long_ago = Instant::now() - ART_RETRY_AFTER - Duration::from_secs(1);
+        let mut applet = applet_with_art("https://x/a", ArtState::Failed { at: long_ago });
+        let _ = applet.request_art();
+        assert_eq!(applet.art_loading.as_deref(), Some("https://x/a"));
     }
 
     #[test]
@@ -157,6 +206,59 @@ impl SpotifyApplet {
         }
     }
 
+    /// Start downloading the current track's art, unless it's loaded, already loading,
+    /// or failed too recently to retry.
+    fn request_art(&mut self) -> Task<Message> {
+        let Some(url) = self.now_playing.as_ref().and_then(|np| np.art_url.clone()) else {
+            return Task::none();
+        };
+        match self.art_cache.get(&url) {
+            Some(ArtState::Loaded(_)) => return Task::none(),
+            Some(ArtState::Failed { at }) if at.elapsed() < ART_RETRY_AFTER => return Task::none(),
+            Some(ArtState::Failed { .. }) | None => {} // never tried, or due a retry
+        }
+        if self.art_loading.as_ref() == Some(&url) {
+            return Task::none();
+        }
+        self.art_loading = Some(url.clone());
+        Task::perform(art::fetch(url.clone()), move |handle| {
+            cosmic::Action::App(Message::ArtLoaded(url, handle))
+        })
+    }
+
+    /// What we know about the current track's art (`None`: no art URL, or not tried yet).
+    fn current_art_state(&self) -> Option<&ArtState> {
+        let url = self.now_playing.as_ref()?.art_url.as_ref()?;
+        self.art_cache.get(url)
+    }
+
+    /// The current track's art, if it has finished loading.
+    fn current_art(&self) -> Option<&image::Handle> {
+        match self.current_art_state()? {
+            ArtState::Loaded(handle) => Some(handle),
+            ArtState::Failed { .. } => None,
+        }
+    }
+
+    /// Album art, or the Spotify logo as a placeholder while loading / if unavailable.
+    fn art_view(&self) -> Element<'_, Message> {
+        let size = Length::Fixed(POPUP_ART_SIZE);
+        match self.current_art() {
+            Some(handle) => image(handle.clone())
+                .width(size)
+                .height(size)
+                .border_radius([8.0; 4])
+                .into(),
+            None => cosmic::widget::container(
+                icon(self.spotify_logo())
+                    .width(Length::Fixed(POPUP_ART_SIZE / 2.0))
+                    .height(Length::Fixed(POPUP_ART_SIZE / 2.0)),
+            )
+            .center(size)
+            .into(),
+        }
+    }
+
     /// Message that opens the popup anchored to the clicked widget, or closes it if open.
     fn toggle_popup(have_popup: Option<Id>, offset: cosmic::iced::Vector, bounds: Rectangle) -> Message {
         if let Some(id) = have_popup {
@@ -209,12 +311,18 @@ impl SpotifyApplet {
                     )
                     .push(button::icon(icon::from_name(self.mute_icon())).on_press(Message::ToggleMute));
 
-                Column::new()
+                let details = Column::new()
                     .spacing(8)
-                    .align_x(Alignment::Center)
+                    .width(Length::Fill)
                     .push(text::title4(np.title.clone()))
                     .push(text::body(np.artist.clone()))
-                    .push(controls)
+                    .push(controls);
+
+                Row::new()
+                    .spacing(16)
+                    .align_y(Alignment::Center)
+                    .push(self.art_view())
+                    .push(details)
                     .into()
             }
             Some(_) => text::body("Nothing playing").into(),
@@ -256,15 +364,21 @@ impl cosmic::Application for SpotifyApplet {
         // Initial state + every change Spotify signals over D-Bus.
         let watch = Subscription::run(mpris::watch).map(Message::Updated);
 
+        let mut subscriptions = vec![watch];
+
         // Only tick while there is a long title actively playing.
         let scrolling = self.now_playing.as_ref().is_some_and(|np| np.playing)
             && self.song_label().is_some_and(|l| needs_scroll(&l));
         if scrolling {
-            let tick = cosmic::iced::time::every(SCROLL_STEP).map(|_| Message::ScrollTick);
-            Subscription::batch([watch, tick])
-        } else {
-            watch
+            subscriptions.push(cosmic::iced::time::every(SCROLL_STEP).map(|_| Message::ScrollTick));
         }
+
+        // Retry failed art on a timer, so it recovers even if Spotify sends no new signals.
+        if matches!(self.current_art_state(), Some(ArtState::Failed { .. })) {
+            subscriptions.push(cosmic::iced::time::every(ART_RETRY_AFTER).map(|_| Message::RetryArt));
+        }
+
+        Subscription::batch(subscriptions)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -275,7 +389,23 @@ impl cosmic::Application for SpotifyApplet {
                 if self.song_label() != old_label {
                     self.scroll_step = 0; // new track: restart from the beginning
                 }
+                return self.request_art();
             }
+            Message::ArtLoaded(url, handle) => {
+                if self.art_loading.as_ref() == Some(&url) {
+                    self.art_loading = None;
+                }
+                // Simple bound on memory: start over rather than track usage order.
+                if self.art_cache.len() >= ART_CACHE_MAX {
+                    self.art_cache.clear();
+                }
+                let state = match handle {
+                    Some(handle) => ArtState::Loaded(handle),
+                    None => ArtState::Failed { at: Instant::now() },
+                };
+                self.art_cache.insert(url, state);
+            }
+            Message::RetryArt => return self.request_art(),
             Message::ScrollTick => {
                 self.scroll_step += 1;
                 // One full loop = hold + every character of label + separator; then restart.
