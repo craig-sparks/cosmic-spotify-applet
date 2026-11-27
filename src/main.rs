@@ -1,7 +1,5 @@
 mod mpris;
 
-use std::time::Duration;
-
 use cosmic::app::{Core, Task};
 use cosmic::iced::widget::{Column, Row};
 use cosmic::iced::window::Id;
@@ -13,7 +11,6 @@ use cosmic::Element;
 use mpris::{Command, NowPlaying};
 
 const APP_ID: &str = "com.github.craigsparks.CosmicAppletSpotify";
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Max characters of "Title — Artist" shown in the panel before truncating.
 const PANEL_TEXT_MAX_CHARS: usize = 40;
 
@@ -33,7 +30,6 @@ struct SpotifyApplet {
 
 #[derive(Debug, Clone)]
 enum Message {
-    Tick,
     Updated(Option<NowPlaying>),
     Control(Command),
     ToggleMute,
@@ -52,10 +48,6 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 impl SpotifyApplet {
-    fn refresh() -> Task<Message> {
-        Task::perform(mpris::fetch(), |np| cosmic::Action::App(Message::Updated(np)))
-    }
-
     fn is_muted(&self) -> bool {
         self.now_playing.as_ref().is_some_and(|np| np.volume <= 0.0)
     }
@@ -172,7 +164,7 @@ impl cosmic::Application for SpotifyApplet {
 
     fn init(core: Core, _flags: ()) -> (Self, Task<Message>) {
         let app = SpotifyApplet { core, ..Default::default() };
-        (app, Self::refresh())
+        (app, Task::none())
     }
 
     fn on_close_requested(&self, id: Id) -> Option<Message> {
@@ -180,16 +172,16 @@ impl cosmic::Application for SpotifyApplet {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        cosmic::iced::time::every(POLL_INTERVAL).map(|_| Message::Tick)
+        // Initial state + every change Spotify signals over D-Bus.
+        Subscription::run(mpris::watch).map(Message::Updated)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => return Self::refresh(),
             Message::Updated(np) => self.now_playing = np,
             Message::Control(cmd) => {
-                // Send the command, then refresh immediately so the UI feels responsive.
-                return Task::perform(mpris::command(cmd), |_| cosmic::Action::App(Message::Tick));
+                // No refresh needed: Spotify signals the resulting change and `watch` picks it up.
+                return cosmic::iced::Task::future(mpris::command(cmd)).discard();
             }
             Message::ToggleMute => {
                 let Some(np) = &self.now_playing else { return Task::none() };
@@ -240,7 +232,7 @@ impl cosmic::Application for SpotifyApplet {
         let label = self.song_label().unwrap_or_else(|| "Nothing playing".into());
         // text_button needs an initial message; it's replaced by the popup toggle below.
         let song = applet
-            .text_button(applet.text(truncate(&label, PANEL_TEXT_MAX_CHARS)), Message::Tick)
+            .text_button(applet.text(truncate(&label, PANEL_TEXT_MAX_CHARS)), Message::ToggleMute)
             .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
 
         let content = Row::new()
