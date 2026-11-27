@@ -6,6 +6,10 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- Long titles now scroll smoothly, pixel by pixel, instead of jumping one character
+  at a time; the scroll pauses while playback is paused ([#4](https://github.com/craig-sparks/cosmic-spotify-applet/issues/4)).
+
 ## [0.2.0] - 2026-11-27
 
 ### Added
