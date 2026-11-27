@@ -6,6 +6,22 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-27
+
+### Added
+- Appearance settings: show or hide each panel item, title width, scroll speed, and the
+  pill and its height. Stored with COSMIC's config system and applied live, no panel
+  restart needed. See the README ([#6](https://github.com/craig-sparks/cosmic-spotify-applet/issues/6)).
+- While Spotify isn't running, the logo is greyed out and clicking it starts Spotify
+  (Flatpak, distro package or Snap) ([#15](https://github.com/craig-sparks/cosmic-spotify-applet/issues/15)).
+
+### Changed
+- More compact defaults for regular-width monitors: previous and mute are hidden in the
+  panel (still in the popup), the title is up to 140 px wide (was 200 px), and the pill is
+  75% of the panel height (was 90%) ([#6](https://github.com/craig-sparks/cosmic-spotify-applet/issues/6)).
+- Long titles now scroll smoothly, pixel by pixel, instead of jumping one character
+  at a time; the scroll pauses while playback is paused ([#4](https://github.com/craig-sparks/cosmic-spotify-applet/issues/4)).
+
 ## [0.2.0] - 2026-11-27
 
 ### Added
@@ -29,6 +45,7 @@ First release.
 - Mute sets Spotify's own volume to 0 and restores the previous level.
 - Event-driven updates from D-Bus signals; follows Spotify starting and quitting.
 
-[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/craig-sparks/cosmic-spotify-applet/releases/tag/v0.1.0
