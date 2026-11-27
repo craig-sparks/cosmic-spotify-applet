@@ -17,33 +17,33 @@ Spotify is playing and lets you control it from the panel.
 It talks to Spotify over [MPRIS](https://specifications.freedesktop.org/mpris-spec/latest/)
 (D-Bus), so it works with the regular, Flatpak and Snap Spotify clients.
 
-## Building
+## Building and installing
 
-Requires a recent stable Rust toolchain (edition 2024) and the usual libcosmic build
-dependencies (on Pop!_OS / Ubuntu: `libxkbcommon-dev`).
+Requires a recent stable Rust toolchain (edition 2024), the usual libcosmic build
+dependencies (on Pop!_OS / Ubuntu: `libxkbcommon-dev`) and [`just`](https://github.com/casey/just)
+(`sudo apt install just`).
+
+```sh
+just install    # build, then install for the current user (~/.local)
+just reload     # install, then restart the panel to load the new build
+just uninstall  # remove what `just install` added
+just            # list all recipes
+```
+
+After the first install, add **Spotify Applet** in
+*COSMIC Settings → Desktop → Panel → Configure applets*.
+
+<details>
+<summary>Without <code>just</code></summary>
 
 ```sh
 cargo build --release
-```
-
-## Installing (current user)
-
-```sh
 install -Dm755 target/release/cosmic-applet-spotify ~/.local/bin/cosmic-applet-spotify
 sed "s|^Exec=.*|Exec=$HOME/.local/bin/cosmic-applet-spotify|" resources/app.desktop \
   > ~/.local/share/applications/com.github.craigsparks.CosmicAppletSpotify.desktop
+pkill cosmic-panel   # restart the panel to load the new build
 ```
-
-Then add **Spotify Applet** in *COSMIC Settings → Desktop → Panel → Configure applets*.
-
-After installing a new build, restart the panel to load it: `pkill cosmic-panel`.
-
-## Uninstalling
-
-```sh
-rm ~/.local/bin/cosmic-applet-spotify \
-   ~/.local/share/applications/com.github.craigsparks.CosmicAppletSpotify.desktop
-```
+</details>
 
 ## Development
 
