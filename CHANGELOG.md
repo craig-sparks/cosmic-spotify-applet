@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to this project are documented here.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project follows [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-27
+
+First release.
+
+### Added
+- COSMIC panel applet that controls Spotify over MPRIS (D-Bus).
+- Horizontal panels: Spotify logo, previous / play-pause / next buttons, the current
+  "Title — Artist" and a mute toggle, grouped in a rounded, theme-coloured pill.
+- Long titles (over 30 characters) scroll in a fixed-width window while playing;
+  the full title is always available in the tooltip.
+- Popup (click the logo or the title) with track info and the same controls.
+- Vertical panels, or Spotify not running: a single icon that opens the popup.
+- Mute sets Spotify's own volume to 0 and restores the previous level.
+- Event-driven updates from D-Bus signals; follows Spotify starting and quitting.
+
+[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/craig-sparks/cosmic-spotify-applet/releases/tag/v0.1.0
