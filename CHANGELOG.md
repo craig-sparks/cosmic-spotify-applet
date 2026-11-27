@@ -6,7 +6,15 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Appearance settings: show or hide each panel item, title width, scroll speed, and the
+  pill and its height. Stored with COSMIC's config system and applied live, no panel
+  restart needed. See the README ([#6](https://github.com/craig-sparks/cosmic-spotify-applet/issues/6)).
+
 ### Changed
+- More compact defaults for regular-width monitors: previous and mute are hidden in the
+  panel (still in the popup), the title is up to 140 px wide (was 200 px), and the pill is
+  75% of the panel height (was 90%) ([#6](https://github.com/craig-sparks/cosmic-spotify-applet/issues/6)).
 - Long titles now scroll smoothly, pixel by pixel, instead of jumping one character
   at a time; the scroll pauses while playback is paused ([#4](https://github.com/craig-sparks/cosmic-spotify-applet/issues/4)).
 

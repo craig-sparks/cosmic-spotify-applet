@@ -45,6 +45,36 @@ pkill cosmic-panel   # restart the panel to load the new build
 ```
 </details>
 
+## Configuration
+
+Appearance options live in `~/.config/cosmic/com.github.craigsparks.CosmicAppletSpotify/v1/`,
+one small file per option, named after the option. Changes take effect immediately. You
+don't need to restart the panel. Delete a file to go back to the default.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `show_logo` | `true` | Spotify logo (also opens the popup) |
+| `show_previous` | `false` | ⏮ button |
+| `show_play_pause` | `true` | ⏯ button |
+| `show_next` | `true` | ⏭ button |
+| `show_title` | `true` | "Title — Artist" (also opens the popup) |
+| `show_mute` | `false` | 🔊 mute toggle |
+| `title_max_width` | `140.0` | Max title width in pixels (40–600); longer titles scroll |
+| `scroll_speed` | `30.0` | Scroll speed for long titles, in pixels per second |
+| `pill` | `true` | Rounded background behind the applet |
+| `pill_height` | `0.75` | Pill height as a fraction of the panel height (0.5–1.0) |
+
+Every control is always available in the popup, whatever is shown in the panel.
+
+```sh
+cfg=~/.config/cosmic/com.github.craigsparks.CosmicAppletSpotify/v1
+mkdir -p $cfg
+echo true  > $cfg/show_previous    # show ⏮ in the panel
+echo true  > $cfg/show_mute        # show 🔊 in the panel
+echo 200.0 > $cfg/title_max_width  # wider title
+rm $cfg/show_mute                  # back to the default
+```
+
 ## Development
 
 Branching: `main` (releases) ← `develop` ← `feature/*` / `bugfix/*`, merged via pull request.
