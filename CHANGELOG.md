@@ -6,6 +6,16 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Seek bar in the popup: elapsed / total time, drag to jump within the track
+  ([#5](https://github.com/craig-sparks/cosmic-spotify-applet/issues/5)).
+- Volume slider in the popup, next to the mute button ([#5](https://github.com/craig-sparks/cosmic-spotify-applet/issues/5)).
+
+### Fixed
+- Unmuting after an applet restart no longer jumps to 100%: the pre-mute volume is now
+  remembered across restarts, and unmuting with nothing saved goes to 50%
+  ([#8](https://github.com/craig-sparks/cosmic-spotify-applet/issues/8)).
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

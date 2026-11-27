@@ -10,6 +10,7 @@ use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc::Sender};
 use tokio::sync::OnceCell;
 use zbus::fdo::{DBusProxy, PropertiesProxy};
 use zbus::names::BusName;
+use zbus::zvariant::ObjectPath;
 use zbus::{Connection, proxy, zvariant::OwnedValue};
 
 const SPOTIFY_BUS: &str = "org.mpris.MediaPlayer2.spotify";
@@ -26,6 +27,10 @@ trait Player {
     fn play_pause(&self) -> zbus::Result<()>;
     fn next(&self) -> zbus::Result<()>;
     fn previous(&self) -> zbus::Result<()>;
+    /// Jump to `position` (µs) within the track identified by `track_id`.
+    fn set_position(&self, track_id: &ObjectPath<'_>, position: i64) -> zbus::Result<()>;
+    /// Move forward (or back, if negative) by `offset` µs.
+    fn seek(&self, offset: i64) -> zbus::Result<()>;
 
     #[zbus(property)]
     fn playback_status(&self) -> zbus::Result<String>;
@@ -33,6 +38,9 @@ trait Player {
     fn metadata(&self) -> zbus::Result<HashMap<String, OwnedValue>>;
     #[zbus(property)]
     fn volume(&self) -> zbus::Result<f64>;
+    /// Playback position in µs. MPRIS doesn't signal changes to this; read it when needed.
+    #[zbus(property)]
+    fn position(&self) -> zbus::Result<i64>;
     #[zbus(property)]
     fn set_volume(&self, volume: f64) -> zbus::Result<()>;
 }
@@ -46,14 +54,20 @@ pub struct NowPlaying {
     pub volume: f64,
     /// Cover image location (`mpris:artUrl`), if the player provides one.
     pub art_url: Option<String>,
+    /// Track length (`mpris:length`), if known.
+    pub length: Option<Duration>,
+    /// Track identifier (`mpris:trackid`), needed to seek with `SetPosition`.
+    pub track_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Command {
     PlayPause,
     Next,
     Previous,
     SetVolume(f64),
+    /// Jump to an absolute position in the given track.
+    SeekTo { track_id: String, position: Duration },
 }
 
 /// Shared session-bus connection, opened on first use.
@@ -92,8 +106,21 @@ async fn snapshot(player: &PlayerProxy<'_>) -> zbus::Result<NowPlaying> {
         .and_then(|v| v.try_clone().ok())
         .and_then(|v| String::try_from(v).ok())
         .filter(|url| !url.is_empty());
+    // Spotify sends the length as u64 ("t"); other players may use i64 ("x").
+    let length = meta.get("mpris:length").and_then(|v| {
+        u64::try_from(v.try_clone().ok()?)
+            .ok()
+            .or_else(|| i64::try_from(v.try_clone().ok()?).ok().and_then(|n| u64::try_from(n).ok()))
+            .map(Duration::from_micros)
+    });
+    // Usually an object path ("o"), but Spotify sends a plain string ("s").
+    let track_id = meta.get("mpris:trackid").and_then(|v| {
+        String::try_from(v.try_clone().ok()?)
+            .ok()
+            .or_else(|| ObjectPath::try_from(v.try_clone().ok()?).ok().map(|p| p.to_string()))
+    });
 
-    Ok(NowPlaying { title, artist, playing: status == "Playing", volume, art_url })
+    Ok(NowPlaying { title, artist, playing: status == "Playing", volume, art_url, length, track_id })
 }
 
 pub async fn command(cmd: Command) {
@@ -104,7 +131,28 @@ pub async fn command(cmd: Command) {
         Command::Next => p.next().await,
         Command::Previous => p.previous().await,
         Command::SetVolume(v) => p.set_volume(v.clamp(0.0, 1.0)).await,
+        Command::SeekTo { track_id, position } => seek_to(&p, &track_id, position).await,
     };
+}
+
+/// Absolute seek. `SetPosition` needs the track ID as an object path; if it isn't
+/// one, fall back to a relative `Seek` from the current position.
+async fn seek_to(p: &PlayerProxy<'_>, track_id: &str, position: Duration) -> zbus::Result<()> {
+    let target = i64::try_from(position.as_micros()).unwrap_or(i64::MAX);
+    match ObjectPath::try_from(track_id) {
+        Ok(path) => p.set_position(&path, target).await,
+        Err(_) => {
+            let current = p.position().await?;
+            p.seek(target - current).await
+        }
+    }
+}
+
+/// Current playback position, or `None` if Spotify isn't reachable.
+pub async fn position() -> Option<Duration> {
+    let conn = connection().await.ok()?;
+    let micros = player(conn).await.ok()?.position().await.ok()?;
+    Some(Duration::from_micros(u64::try_from(micros).unwrap_or(0)))
 }
 
 /// Stream of Spotify state changes, for use with `Subscription::run`.
