@@ -1,4 +1,5 @@
 mod art;
+mod config;
 mod marquee;
 mod mpris;
 
@@ -14,19 +15,14 @@ use cosmic::surface::action::{app_popup, destroy_popup};
 use cosmic::widget::{button, icon, image, text};
 use cosmic::Element;
 
+use config::Config;
 use mpris::{Command, NowPlaying};
 
 const APP_ID: &str = "com.github.craigsparks.CosmicAppletSpotify";
-/// Max width of "Title — Artist" in the panel, in logical pixels; longer text scrolls.
-const SCROLL_WIDTH: f32 = 200.0;
-/// Scroll speed, in logical pixels per second.
-const SCROLL_SPEED: f32 = 30.0;
 /// Pause at the start of each scroll loop, so the beginning can be read.
 const SCROLL_HOLD: Duration = Duration::from_secs(2);
 /// Blank space between the end of the text and its repeat while scrolling.
 const SCROLL_GAP: f32 = 48.0;
-/// Pill height as a fraction of the panel's applet height (centred vertically).
-const PILL_HEIGHT_FRACTION: f32 = 0.9;
 /// Size of the album art in the popup, in logical pixels.
 const POPUP_ART_SIZE: f32 = 96.0;
 /// Forget cached album art once this many covers are stored.
@@ -49,6 +45,8 @@ enum ArtState {
 #[derive(Default)]
 struct SpotifyApplet {
     core: Core,
+    /// User appearance settings; updated live when the config files change.
+    config: Config,
     popup: Option<Id>,
     /// `None` when Spotify isn't running / not reachable over D-Bus.
     now_playing: Option<NowPlaying>,
@@ -67,6 +65,8 @@ enum Message {
     ToggleMute,
     /// Periodic retry while the current track's art has failed to load.
     RetryArt,
+    /// The appearance config changed on disk.
+    ConfigChanged(Config),
     /// Album art download finished: (url, image or `None` on failure).
     ArtLoaded(String, Option<image::Handle>),
     PopupClosed(Id),
@@ -177,8 +177,11 @@ impl SpotifyApplet {
         (icon_height + 2 * vertical_padding) as f32
     }
 
+    /// Height of the panel content: a fraction of the applet height when the pill is
+    /// on (centred vertically), the full height when it's off.
     fn pill_height(&self) -> f32 {
-        (self.applet_height() * PILL_HEIGHT_FRACTION).round()
+        let fraction = if self.config.pill { self.config.pill_height() } else { 1.0 };
+        (self.applet_height() * fraction).round()
     }
 
     fn mute_icon(&self) -> &'static str {
@@ -335,7 +338,7 @@ impl cosmic::Application for SpotifyApplet {
     }
 
     fn init(core: Core, _flags: ()) -> (Self, Task<Message>) {
-        let app = SpotifyApplet { core, ..Default::default() };
+        let app = SpotifyApplet { core, config: Config::load(APP_ID), ..Default::default() };
         (app, Task::none())
     }
 
@@ -347,7 +350,13 @@ impl cosmic::Application for SpotifyApplet {
         // Initial state + every change Spotify signals over D-Bus.
         let watch = Subscription::run(mpris::watch).map(Message::Updated);
 
-        let mut subscriptions = vec![watch];
+        // Re-read appearance settings whenever their files change.
+        let config = self.core.watch_config::<Config>(APP_ID).map(|update| {
+            Config::log_errors(&update.errors);
+            Message::ConfigChanged(update.config)
+        });
+
+        let mut subscriptions = vec![watch, config];
 
         // Retry failed art on a timer, so it recovers even if Spotify sends no new signals.
         if matches!(self.current_art_state(), Some(ArtState::Failed { .. })) {
@@ -378,6 +387,7 @@ impl cosmic::Application for SpotifyApplet {
                 self.art_cache.insert(url, state);
             }
             Message::RetryArt => return self.request_art(),
+            Message::ConfigChanged(config) => self.config = config,
             Message::Control(cmd) => {
                 // No refresh needed: Spotify signals the resulting change and `watch` picks it up.
                 return cosmic::iced::Task::future(mpris::command(cmd)).discard();
@@ -429,15 +439,15 @@ impl cosmic::Application for SpotifyApplet {
         let label = self.song_label().unwrap_or_else(|| "Nothing playing".into());
         let (side_padding, _) = applet.suggested_padding(true);
         let playing = self.now_playing.as_ref().is_some_and(|np| np.playing);
-        // Text that fits is shown as-is; longer text scrolls smoothly within SCROLL_WIDTH.
+        // Text that fits is shown as-is; longer text scrolls smoothly within the max width.
         // The width only changes with the label, so the panel never re-lays out mid-scroll.
         let scrolling_text = marquee::Marquee::new(
             applet
                 .text(label.clone())
                 .wrapping(cosmic::iced::widget::text::Wrapping::None),
-            SCROLL_WIDTH,
+            self.config.title_max_width(),
         )
-        .speed(SCROLL_SPEED)
+        .speed(self.config.scroll_speed)
         .hold(SCROLL_HOLD)
         .gap(SCROLL_GAP)
         .animate(playing)
@@ -454,30 +464,47 @@ impl cosmic::Application for SpotifyApplet {
             .compact(self.logo_button())
             .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
 
-        let row = Row::new()
-            .align_y(Alignment::Center)
-            .push(logo)
-            .push(self.compact(applet.icon_button("media-skip-backward-symbolic")).on_press(Message::Control(Command::Previous)))
-            .push(self.compact(applet.icon_button(self.play_pause_icon())).on_press(Message::Control(Command::PlayPause)))
-            .push(self.compact(applet.icon_button("media-skip-forward-symbolic")).on_press(Message::Control(Command::Next)))
-            .push(song)
-            .push(self.compact(applet.icon_button(self.mute_icon())).on_press(Message::ToggleMute));
+        // Only the items enabled in the config; hidden ones are still in the popup.
+        let config = &self.config;
+        let mut row = Row::new().align_y(Alignment::Center);
+        if config.show_logo || !config.shows_anything() {
+            row = row.push(logo);
+        }
+        if config.show_previous {
+            row = row.push(self.compact(applet.icon_button("media-skip-backward-symbolic")).on_press(Message::Control(Command::Previous)));
+        }
+        if config.show_play_pause {
+            row = row.push(self.compact(applet.icon_button(self.play_pause_icon())).on_press(Message::Control(Command::PlayPause)));
+        }
+        if config.show_next {
+            row = row.push(self.compact(applet.icon_button("media-skip-forward-symbolic")).on_press(Message::Control(Command::Next)));
+        }
+        if config.show_title {
+            row = row.push(song);
+        }
+        if config.show_mute {
+            row = row.push(self.compact(applet.icon_button(self.mute_icon())).on_press(Message::ToggleMute));
+        }
 
         // Rounded "pill" background so the applet reads as one unit next to other applets.
-        let content = cosmic::widget::container(row)
-            .padding([0, 4])
-            .class(cosmic::theme::Container::custom(|theme| {
-                let cosmic = theme.cosmic();
-                let bg = cosmic.background(theme.transparent).component.base;
-                cosmic::iced::widget::container::Style {
-                    background: Some(cosmic::iced::Color::from(bg).into()),
-                    border: cosmic::iced::Border {
-                        radius: cosmic.corner_radii.radius_xl.into(),
+        let content = if !config.pill {
+            cosmic::widget::container(row)
+        } else {
+            cosmic::widget::container(row)
+                .padding([0, 4])
+                .class(cosmic::theme::Container::custom(|theme| {
+                    let cosmic = theme.cosmic();
+                    let bg = cosmic.background(theme.transparent).component.base;
+                    cosmic::iced::widget::container::Style {
+                        background: Some(cosmic::iced::Color::from(bg).into()),
+                        border: cosmic::iced::Border {
+                            radius: cosmic.corner_radii.radius_xl.into(),
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                }
-            }));
+                    }
+                }))
+        };
 
         // Centre the shorter pill within the full applet height.
         let inset = ((self.applet_height() - self.pill_height()) / 2.0).max(0.0);
