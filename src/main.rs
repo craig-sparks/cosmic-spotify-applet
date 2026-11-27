@@ -1,7 +1,9 @@
 mod art;
+mod marquee;
 mod mpris;
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use cosmic::app::{Core, Task};
@@ -15,16 +17,14 @@ use cosmic::Element;
 use mpris::{Command, NowPlaying};
 
 const APP_ID: &str = "com.github.craigsparks.CosmicAppletSpotify";
-/// "Title — Artist" longer than this (in characters) scrolls in the panel.
-const SCROLL_MAX_CHARS: usize = 30;
-/// Width of the scrolling text window, in logical pixels.
+/// Max width of "Title — Artist" in the panel, in logical pixels; longer text scrolls.
 const SCROLL_WIDTH: f32 = 200.0;
-/// Time per one-character scroll step.
-const SCROLL_STEP: Duration = Duration::from_millis(250);
-/// Steps to hold still at the start of each loop, so the title can be read.
-const SCROLL_HOLD_STEPS: usize = 8;
-/// Gap between the end of the label and its repeat while scrolling.
-const SCROLL_SEPARATOR: &str = "   •   ";
+/// Scroll speed, in logical pixels per second.
+const SCROLL_SPEED: f32 = 30.0;
+/// Pause at the start of each scroll loop, so the beginning can be read.
+const SCROLL_HOLD: Duration = Duration::from_secs(2);
+/// Blank space between the end of the text and its repeat while scrolling.
+const SCROLL_GAP: f32 = 48.0;
 /// Pill height as a fraction of the panel's applet height (centred vertically).
 const PILL_HEIGHT_FRACTION: f32 = 0.9;
 /// Size of the album art in the popup, in logical pixels.
@@ -54,8 +54,6 @@ struct SpotifyApplet {
     now_playing: Option<NowPlaying>,
     /// Volume to restore when unmuting.
     volume_before_mute: Option<f64>,
-    /// Scroll steps since the current label started its loop.
-    scroll_step: usize,
     /// Album art by URL. A missing key means we haven't tried that URL yet.
     art_cache: HashMap<String, ArtState>,
     /// URL currently being downloaded, to avoid starting the same download twice.
@@ -67,7 +65,6 @@ enum Message {
     Updated(Option<NowPlaying>),
     Control(Command),
     ToggleMute,
-    ScrollTick,
     /// Periodic retry while the current track's art has failed to load.
     RetryArt,
     /// Album art download finished: (url, image or `None` on failure).
@@ -76,30 +73,16 @@ enum Message {
     Surface(cosmic::surface::Action<Message>),
 }
 
-fn needs_scroll(label: &str) -> bool {
-    label.chars().count() > SCROLL_MAX_CHARS
-}
-
-/// The label rotated left by `offset` characters, looping through `SCROLL_SEPARATOR`.
-/// The fixed-width, clipped container in the view hides whatever doesn't fit.
-fn marquee(label: &str, offset: usize) -> String {
-    let looped: Vec<char> = label.chars().chain(SCROLL_SEPARATOR.chars()).collect();
-    let offset = offset % looped.len();
-    looped[offset..].iter().chain(&looped[..offset]).collect()
+/// A number that changes whenever the label does; restarts the scroll on a new track.
+fn label_key(label: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    label.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn marquee_rotates_through_separator_and_wraps() {
-        let sep_len = SCROLL_SEPARATOR.chars().count();
-        assert_eq!(marquee("abc", 0), format!("abc{SCROLL_SEPARATOR}"));
-        assert_eq!(marquee("abc", 1), format!("bc{SCROLL_SEPARATOR}a"));
-        // A full loop returns to the start; multi-byte chars are handled per char.
-        assert_eq!(marquee("é—x", 3 + sep_len), format!("é—x{SCROLL_SEPARATOR}"));
-    }
 
     /// An applet whose current track has art at `url`, with `state` already cached for it.
     fn applet_with_art(url: &str, state: ArtState) -> SpotifyApplet {
@@ -127,9 +110,9 @@ mod tests {
     }
 
     #[test]
-    fn only_long_labels_scroll() {
-        assert!(!needs_scroll(&"a".repeat(SCROLL_MAX_CHARS)));
-        assert!(needs_scroll(&"a".repeat(SCROLL_MAX_CHARS + 1)));
+    fn label_key_changes_with_the_label() {
+        assert_eq!(label_key("Song — Artist"), label_key("Song — Artist"));
+        assert_ne!(label_key("Song — Artist"), label_key("Other — Artist"));
     }
 }
 
@@ -366,13 +349,6 @@ impl cosmic::Application for SpotifyApplet {
 
         let mut subscriptions = vec![watch];
 
-        // Only tick while there is a long title actively playing.
-        let scrolling = self.now_playing.as_ref().is_some_and(|np| np.playing)
-            && self.song_label().is_some_and(|l| needs_scroll(&l));
-        if scrolling {
-            subscriptions.push(cosmic::iced::time::every(SCROLL_STEP).map(|_| Message::ScrollTick));
-        }
-
         // Retry failed art on a timer, so it recovers even if Spotify sends no new signals.
         if matches!(self.current_art_state(), Some(ArtState::Failed { .. })) {
             subscriptions.push(cosmic::iced::time::every(ART_RETRY_AFTER).map(|_| Message::RetryArt));
@@ -384,11 +360,7 @@ impl cosmic::Application for SpotifyApplet {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Updated(np) => {
-                let old_label = self.song_label();
                 self.now_playing = np;
-                if self.song_label() != old_label {
-                    self.scroll_step = 0; // new track: restart from the beginning
-                }
                 return self.request_art();
             }
             Message::ArtLoaded(url, handle) => {
@@ -406,17 +378,6 @@ impl cosmic::Application for SpotifyApplet {
                 self.art_cache.insert(url, state);
             }
             Message::RetryArt => return self.request_art(),
-            Message::ScrollTick => {
-                self.scroll_step += 1;
-                // One full loop = hold + every character of label + separator; then restart.
-                let loop_len = self
-                    .song_label()
-                    .map(|l| l.chars().count() + SCROLL_SEPARATOR.chars().count())
-                    .unwrap_or(0);
-                if self.scroll_step >= SCROLL_HOLD_STEPS + loop_len {
-                    self.scroll_step = 0;
-                }
-            }
             Message::Control(cmd) => {
                 // No refresh needed: Spotify signals the resulting change and `watch` picks it up.
                 return cosmic::iced::Task::future(mpris::command(cmd)).discard();
@@ -466,24 +427,23 @@ impl cosmic::Application for SpotifyApplet {
         }
 
         let label = self.song_label().unwrap_or_else(|| "Nothing playing".into());
-        let (text_width, shown) = if needs_scroll(&label) {
-            let offset = self.scroll_step.saturating_sub(SCROLL_HOLD_STEPS);
-            (Length::Fixed(SCROLL_WIDTH), marquee(&label, offset))
-        } else {
-            (Length::Shrink, label.clone())
-        };
         let (side_padding, _) = applet.suggested_padding(true);
-        // Fixed width + clip while scrolling, so the panel doesn't re-layout every step.
-        let song_text = cosmic::widget::container(
+        let playing = self.now_playing.as_ref().is_some_and(|np| np.playing);
+        // Text that fits is shown as-is; longer text scrolls smoothly within SCROLL_WIDTH.
+        // The width only changes with the label, so the panel never re-lays out mid-scroll.
+        let scrolling_text = marquee::Marquee::new(
             applet
-                .text(shown)
-                .wrapping(cosmic::iced::widget::text::Wrapping::None)
-                .height(Length::Fill)
-                .align_y(Alignment::Center),
+                .text(label.clone())
+                .wrapping(cosmic::iced::widget::text::Wrapping::None),
+            SCROLL_WIDTH,
         )
-        .width(text_width)
-        .height(Length::Fixed(self.pill_height()))
-        .clip(true);
+        .speed(SCROLL_SPEED)
+        .hold(SCROLL_HOLD)
+        .gap(SCROLL_GAP)
+        .animate(playing)
+        .reset_key(label_key(&label));
+        let song_text = cosmic::widget::container(scrolling_text)
+            .center_y(Length::Fixed(self.pill_height()));
         let song = button::custom(song_text)
             .padding([0, side_padding / 2])
             .class(cosmic::theme::Button::AppletIcon)
