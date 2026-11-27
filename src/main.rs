@@ -3,6 +3,7 @@ mod config;
 mod launch;
 mod marquee;
 mod mpris;
+mod volume_memory;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -25,6 +26,10 @@ const APP_ID: &str = "com.github.craigsparks.CosmicAppletSpotify";
 const SCROLL_HOLD: Duration = Duration::from_secs(2);
 /// Blank space between the end of the text and its repeat while scrolling.
 const SCROLL_GAP: f32 = 48.0;
+/// Volume to unmute to when no pre-mute level was saved (instead of jumping to 100%).
+const UNMUTE_FALLBACK_VOLUME: f64 = 0.5;
+/// How often the playback position is read while the popup is open.
+const POSITION_POLL: Duration = Duration::from_secs(1);
 /// Opacity of the greyed-out logo shown while Spotify isn't running.
 const STOPPED_LOGO_OPACITY: f32 = 0.45;
 /// Size of the album art in the popup, in logical pixels.
@@ -54,8 +59,14 @@ struct SpotifyApplet {
     popup: Option<Id>,
     /// `None` when Spotify isn't running / not reachable over D-Bus.
     now_playing: Option<NowPlaying>,
-    /// Volume to restore when unmuting.
+    /// Volume to restore when unmuting; persisted, so it survives restarts.
     volume_before_mute: Option<f64>,
+    /// Last playback position read from Spotify (only polled while the popup is open).
+    position: Option<Duration>,
+    /// Seek bar position (seconds) while it's being dragged; `None` when not dragging.
+    seek_drag: Option<f64>,
+    /// Volume slider value while it's being dragged; `None` when not dragging.
+    volume_drag: Option<f64>,
     /// Album art by URL. A missing key means we haven't tried that URL yet.
     art_cache: HashMap<String, ArtState>,
     /// URL currently being downloaded, to avoid starting the same download twice.
@@ -67,6 +78,15 @@ enum Message {
     Updated(Option<NowPlaying>),
     Control(Command),
     ToggleMute,
+    /// Time to read the playback position (popup open).
+    PollPosition,
+    PositionRead(Option<Duration>),
+    /// Seek bar moved / released.
+    SeekDrag(f64),
+    SeekRelease,
+    /// Volume slider moved / released.
+    VolumeDrag(f64),
+    VolumeRelease,
     /// Periodic retry while the current track's art has failed to load.
     RetryArt,
     /// The appearance config changed on disk.
@@ -80,6 +100,28 @@ enum Message {
 }
 
 /// A number that changes whenever the label does; restarts the scroll on a new track.
+/// What pressing mute should do, given the current volume and the saved pre-mute level:
+/// returns `(new volume, new saved level)`.
+fn toggle_mute(volume: f64, saved: Option<f64>) -> (f64, Option<f64>) {
+    if volume > 0.0 {
+        (0.0, Some(volume)) // mute: remember the level
+    } else {
+        (saved.unwrap_or(UNMUTE_FALLBACK_VOLUME), None) // unmute: restore it
+    }
+}
+
+/// Whether the volume went from 0 (muted) to audible, i.e. something unmuted it.
+fn was_unmuted(old: Option<f64>, new: Option<f64>) -> bool {
+    old.is_some_and(|v| v <= 0.0) && new.is_some_and(|v| v > 0.0)
+}
+
+/// `m:ss`, or `h:mm:ss` for an hour or more.
+fn format_time(time: Duration) -> String {
+    let total = time.as_secs();
+    let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
 fn label_key(label: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     label.hash(&mut hasher);
@@ -113,6 +155,32 @@ mod tests {
         let mut applet = applet_with_art("https://x/a", ArtState::Failed { at: long_ago });
         let _ = applet.request_art();
         assert_eq!(applet.art_loading.as_deref(), Some("https://x/a"));
+    }
+
+    #[test]
+    fn mute_saves_the_level_and_unmute_restores_it() {
+        assert_eq!(toggle_mute(0.4, None), (0.0, Some(0.4)));
+        assert_eq!(toggle_mute(0.0, Some(0.4)), (0.4, None));
+    }
+
+    #[test]
+    fn unmute_without_a_saved_level_uses_the_fallback() {
+        assert_eq!(toggle_mute(0.0, None), (UNMUTE_FALLBACK_VOLUME, None));
+    }
+
+    #[test]
+    fn detects_unmuting_from_elsewhere() {
+        assert!(was_unmuted(Some(0.0), Some(0.3)));
+        assert!(!was_unmuted(Some(0.4), Some(0.3))); // just a volume change
+        assert!(!was_unmuted(Some(0.4), Some(0.0))); // that's muting
+        assert!(!was_unmuted(None, Some(0.3))); // Spotify just started
+    }
+
+    #[test]
+    fn formats_times() {
+        assert_eq!(format_time(Duration::from_secs(5)), "0:05");
+        assert_eq!(format_time(Duration::from_secs(258)), "4:18");
+        assert_eq!(format_time(Duration::from_secs(3725)), "1:02:05");
     }
 
     #[test]
@@ -307,6 +375,51 @@ impl SpotifyApplet {
         ))
     }
 
+    /// `1:23 ━━━●─── 4:18`: elapsed time, draggable seek bar, track length.
+    /// `None` if the track length is unknown.
+    fn seek_row(&self, np: &NowPlaying) -> Option<Element<'_, Message>> {
+        let length = np.length.filter(|l| !l.is_zero())?.as_secs_f64();
+        let position = self
+            .seek_drag
+            .or_else(|| self.position.map(|p| p.as_secs_f64()))
+            .unwrap_or(0.0)
+            .min(length);
+        let row = Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(text::caption(format_time(Duration::from_secs_f64(position))))
+            .push(
+                cosmic::widget::slider(0.0..=length, position, Message::SeekDrag)
+                    .on_release(Message::SeekRelease)
+                    .width(Length::Fill),
+            )
+            .push(text::caption(format_time(Duration::from_secs_f64(length))));
+        Some(row.into())
+    }
+
+    /// `🔊 ━━━━━●──`: mute toggle and volume slider.
+    fn volume_row(&self, np: &NowPlaying) -> Element<'_, Message> {
+        Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(button::icon(icon::from_name(self.mute_icon())).on_press(Message::ToggleMute))
+            .push(
+                cosmic::widget::slider(0.0..=1.0, self.volume_drag.unwrap_or(np.volume), Message::VolumeDrag)
+                    .step(0.01)
+                    .on_release(Message::VolumeRelease)
+                    .width(Length::Fill),
+            )
+            .into()
+    }
+
+    /// Set the saved pre-mute volume, and persist it if it changed.
+    fn set_volume_before_mute(&mut self, volume: Option<f64>) {
+        if self.volume_before_mute != volume {
+            self.volume_before_mute = volume;
+            volume_memory::save(APP_ID, volume);
+        }
+    }
+
     fn popup_content(&self) -> Element<'_, Message> {
         let body: Element<_> = match &self.now_playing {
             Some(np) if !np.title.is_empty() => {
@@ -324,8 +437,7 @@ impl SpotifyApplet {
                     .push(
                         button::icon(icon::from_name("media-skip-forward-symbolic"))
                             .on_press(Message::Control(Command::Next)),
-                    )
-                    .push(button::icon(icon::from_name(self.mute_icon())).on_press(Message::ToggleMute));
+                    );
 
                 let details = Column::new()
                     .spacing(8)
@@ -334,12 +446,17 @@ impl SpotifyApplet {
                     .push(text::body(np.artist.clone()))
                     .push(controls);
 
-                Row::new()
+                let top = Row::new()
                     .spacing(16)
                     .align_y(Alignment::Center)
                     .push(self.art_view())
-                    .push(details)
-                    .into()
+                    .push(details);
+
+                let mut column = Column::new().spacing(12).push(top);
+                if let Some(seek) = self.seek_row(np) {
+                    column = column.push(seek);
+                }
+                column.push(self.volume_row(np)).into()
             }
             Some(_) => text::body("Nothing playing").into(),
             None => text::body("Spotify is not running").into(),
@@ -368,7 +485,12 @@ impl cosmic::Application for SpotifyApplet {
     }
 
     fn init(core: Core, _flags: ()) -> (Self, Task<Message>) {
-        let app = SpotifyApplet { core, config: Config::load(APP_ID), ..Default::default() };
+        let app = SpotifyApplet {
+            core,
+            config: Config::load(APP_ID),
+            volume_before_mute: volume_memory::load(APP_ID),
+            ..Default::default()
+        };
         (app, Task::none())
     }
 
@@ -388,6 +510,12 @@ impl cosmic::Application for SpotifyApplet {
 
         let mut subscriptions = vec![watch, config];
 
+        // Spotify doesn't signal position changes; read it periodically, but only
+        // while the popup (the only place it's shown) is open.
+        if self.popup.is_some() && self.now_playing.is_some() {
+            subscriptions.push(cosmic::iced::time::every(POSITION_POLL).map(|_| Message::PollPosition));
+        }
+
         // Retry failed art on a timer, so it recovers even if Spotify sends no new signals.
         if matches!(self.current_art_state(), Some(ArtState::Failed { .. })) {
             subscriptions.push(cosmic::iced::time::every(ART_RETRY_AFTER).map(|_| Message::RetryArt));
@@ -399,9 +527,48 @@ impl cosmic::Application for SpotifyApplet {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Updated(np) => {
+                let old_volume = self.now_playing.as_ref().map(|np| np.volume);
+                let new_volume = np.as_ref().map(|np| np.volume);
+                let old_track = self.now_playing.as_ref().and_then(|np| np.track_id.clone());
                 self.now_playing = np;
-                return self.request_art();
+
+                // Unmuted by other means (Spotify's own slider, ours): the saved level is stale.
+                if was_unmuted(old_volume, new_volume) {
+                    self.set_volume_before_mute(None);
+                }
+                // New track: the old position no longer applies; read the new one now.
+                let new_track = self.now_playing.as_ref().and_then(|np| np.track_id.clone());
+                let refresh_position = if new_track != old_track && self.popup.is_some() {
+                    self.position = None;
+                    self.update(Message::PollPosition)
+                } else {
+                    Task::none()
+                };
+                return Task::batch([self.request_art(), refresh_position]);
             }
+            Message::PollPosition => {
+                return Task::perform(mpris::position(), |p| cosmic::Action::App(Message::PositionRead(p)));
+            }
+            Message::PositionRead(position) => self.position = position,
+            Message::SeekDrag(seconds) => self.seek_drag = Some(seconds),
+            Message::SeekRelease => {
+                let Some(seconds) = self.seek_drag.take() else { return Task::none() };
+                let Some(track_id) = self.now_playing.as_ref().and_then(|np| np.track_id.clone()) else {
+                    return Task::none();
+                };
+                let position = Duration::from_secs_f64(seconds);
+                self.position = Some(position); // show it right away, before the next poll
+                return self.update(Message::Control(Command::SeekTo { track_id, position }));
+            }
+            Message::VolumeDrag(volume) => {
+                self.volume_drag = Some(volume);
+                if volume > 0.0 {
+                    self.set_volume_before_mute(None); // dragging up is an unmute
+                }
+                // Apply while dragging, so you hear the change.
+                return self.update(Message::Control(Command::SetVolume(volume)));
+            }
+            Message::VolumeRelease => self.volume_drag = None,
             Message::ArtLoaded(url, handle) => {
                 if self.art_loading.as_ref() == Some(&url) {
                     self.art_loading = None;
@@ -428,13 +595,11 @@ impl cosmic::Application for SpotifyApplet {
                 return cosmic::iced::Task::future(mpris::command(cmd)).discard();
             }
             Message::ToggleMute => {
-                let Some(np) = &self.now_playing else { return Task::none() };
-                let target = if np.volume > 0.0 {
-                    self.volume_before_mute = Some(np.volume);
-                    0.0
-                } else {
-                    self.volume_before_mute.take().unwrap_or(1.0)
+                let Some(volume) = self.now_playing.as_ref().map(|np| np.volume) else {
+                    return Task::none();
                 };
+                let (target, saved) = toggle_mute(volume, self.volume_before_mute);
+                self.set_volume_before_mute(saved);
                 return self.update(Message::Control(Command::SetVolume(target)));
             }
             Message::PopupClosed(id) => {
