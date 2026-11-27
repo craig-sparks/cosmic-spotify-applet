@@ -1,5 +1,7 @@
 mod mpris;
 
+use std::time::Duration;
+
 use cosmic::app::{Core, Task};
 use cosmic::iced::widget::{Column, Row};
 use cosmic::iced::window::Id;
@@ -11,8 +13,18 @@ use cosmic::Element;
 use mpris::{Command, NowPlaying};
 
 const APP_ID: &str = "com.github.craigsparks.CosmicAppletSpotify";
-/// Max characters of "Title — Artist" shown in the panel before truncating.
-const PANEL_TEXT_MAX_CHARS: usize = 40;
+/// "Title — Artist" longer than this (in characters) scrolls in the panel.
+const SCROLL_MAX_CHARS: usize = 30;
+/// Width of the scrolling text window, in logical pixels.
+const SCROLL_WIDTH: f32 = 200.0;
+/// Time per one-character scroll step.
+const SCROLL_STEP: Duration = Duration::from_millis(250);
+/// Steps to hold still at the start of each loop, so the title can be read.
+const SCROLL_HOLD_STEPS: usize = 8;
+/// Gap between the end of the label and its repeat while scrolling.
+const SCROLL_SEPARATOR: &str = "   •   ";
+/// Pill height as a fraction of the panel's applet height (centred vertically).
+const PILL_HEIGHT_FRACTION: f32 = 0.9;
 
 fn main() -> cosmic::iced::Result {
     cosmic::applet::run::<SpotifyApplet>(())
@@ -26,6 +38,8 @@ struct SpotifyApplet {
     now_playing: Option<NowPlaying>,
     /// Volume to restore when unmuting.
     volume_before_mute: Option<f64>,
+    /// Scroll steps since the current label started its loop.
+    scroll_step: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -33,17 +47,40 @@ enum Message {
     Updated(Option<NowPlaying>),
     Control(Command),
     ToggleMute,
+    ScrollTick,
     PopupClosed(Id),
     Surface(cosmic::surface::Action<Message>),
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
+fn needs_scroll(label: &str) -> bool {
+    label.chars().count() > SCROLL_MAX_CHARS
+}
+
+/// The label rotated left by `offset` characters, looping through `SCROLL_SEPARATOR`.
+/// The fixed-width, clipped container in the view hides whatever doesn't fit.
+fn marquee(label: &str, offset: usize) -> String {
+    let looped: Vec<char> = label.chars().chain(SCROLL_SEPARATOR.chars()).collect();
+    let offset = offset % looped.len();
+    looped[offset..].iter().chain(&looped[..offset]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marquee_rotates_through_separator_and_wraps() {
+        let sep_len = SCROLL_SEPARATOR.chars().count();
+        assert_eq!(marquee("abc", 0), format!("abc{SCROLL_SEPARATOR}"));
+        assert_eq!(marquee("abc", 1), format!("bc{SCROLL_SEPARATOR}a"));
+        // A full loop returns to the start; multi-byte chars are handled per char.
+        assert_eq!(marquee("é—x", 3 + sep_len), format!("é—x{SCROLL_SEPARATOR}"));
+    }
+
+    #[test]
+    fn only_long_labels_scroll() {
+        assert!(!needs_scroll(&"a".repeat(SCROLL_MAX_CHARS)));
+        assert!(needs_scroll(&"a".repeat(SCROLL_MAX_CHARS + 1)));
     }
 }
 
@@ -66,6 +103,50 @@ impl SpotifyApplet {
             Some(np) if np.playing => "media-playback-pause-symbolic",
             _ => "media-playback-start-symbolic",
         }
+    }
+
+    /// Full-colour Spotify logo from the icon theme. Name varies by packaging
+    /// (Flatpak: `com.spotify.Client`, distro/snap: `spotify-client` / `spotify`).
+    fn spotify_logo(&self) -> icon::Handle {
+        let mut named = icon::from_name("com.spotify.Client");
+        named.fallback = Some(icon::IconFallback::Names(vec![
+            "spotify-client".into(),
+            "spotify".into(),
+            "multimedia-player".into(),
+        ]));
+        named.size = Some(self.core.applet.suggested_size(true).0);
+        named.into()
+    }
+
+    /// Logo button, sized like the symbolic control icons rather than the larger
+    /// size the panel uses for full-colour icons.
+    fn logo_button(&self) -> cosmic::widget::Button<'static, Message> {
+        let (w, h) = self.core.applet.suggested_size(true);
+        let logo = icon(self.spotify_logo())
+            .width(Length::Fixed(w as f32))
+            .height(Length::Fixed(h as f32));
+        self.core.applet.button_from_element(logo, true)
+    }
+
+    /// Narrow a standard applet button: half the usual side padding, since the
+    /// default is meant for a standalone applet, not a row of controls.
+    /// Also sized to the pill height, so buttons fit inside the shorter pill.
+    fn compact<'a>(&self, btn: cosmic::widget::Button<'a, Message>) -> cosmic::widget::Button<'a, Message> {
+        let (w, _) = self.core.applet.suggested_size(true);
+        let (side_padding, _) = self.core.applet.suggested_padding(true);
+        btn.width(Length::Fixed((w + side_padding) as f32))
+            .height(Length::Fixed(self.pill_height()))
+    }
+
+    /// Full applet height the panel expects (icon + vertical padding).
+    fn applet_height(&self) -> f32 {
+        let (_, icon_height) = self.core.applet.suggested_size(true);
+        let (_, vertical_padding) = self.core.applet.suggested_padding(true);
+        (icon_height + 2 * vertical_padding) as f32
+    }
+
+    fn pill_height(&self) -> f32 {
+        (self.applet_height() * PILL_HEIGHT_FRACTION).round()
     }
 
     fn mute_icon(&self) -> &'static str {
@@ -173,12 +254,39 @@ impl cosmic::Application for SpotifyApplet {
 
     fn subscription(&self) -> Subscription<Message> {
         // Initial state + every change Spotify signals over D-Bus.
-        Subscription::run(mpris::watch).map(Message::Updated)
+        let watch = Subscription::run(mpris::watch).map(Message::Updated);
+
+        // Only tick while there is a long title actively playing.
+        let scrolling = self.now_playing.as_ref().is_some_and(|np| np.playing)
+            && self.song_label().is_some_and(|l| needs_scroll(&l));
+        if scrolling {
+            let tick = cosmic::iced::time::every(SCROLL_STEP).map(|_| Message::ScrollTick);
+            Subscription::batch([watch, tick])
+        } else {
+            watch
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Updated(np) => self.now_playing = np,
+            Message::Updated(np) => {
+                let old_label = self.song_label();
+                self.now_playing = np;
+                if self.song_label() != old_label {
+                    self.scroll_step = 0; // new track: restart from the beginning
+                }
+            }
+            Message::ScrollTick => {
+                self.scroll_step += 1;
+                // One full loop = hold + every character of label + separator; then restart.
+                let loop_len = self
+                    .song_label()
+                    .map(|l| l.chars().count() + SCROLL_SEPARATOR.chars().count())
+                    .unwrap_or(0);
+                if self.scroll_step >= SCROLL_HOLD_STEPS + loop_len {
+                    self.scroll_step = 0;
+                }
+            }
             Message::Control(cmd) => {
                 // No refresh needed: Spotify signals the resulting change and `watch` picks it up.
                 return cosmic::iced::Task::future(mpris::command(cmd)).discard();
@@ -211,14 +319,12 @@ impl cosmic::Application for SpotifyApplet {
 
         // Vertical panels have no room for text: show a single icon that opens the popup.
         if !applet.is_horizontal() || self.now_playing.is_none() {
-            let icon_name = if self.now_playing.is_some() {
-                self.play_pause_icon()
+            let btn = if self.now_playing.is_some() {
+                applet.icon_button(self.play_pause_icon())
             } else {
-                "multimedia-player-symbolic"
-            };
-            let btn = applet
-                .icon_button(icon_name)
-                .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
+                applet.icon_button_from_handle(self.spotify_logo())
+            }
+            .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
             let tip = self.song_label().unwrap_or_else(|| "Spotify is not running".into());
             return Element::from(applet.applet_tooltip::<Message>(
                 btn,
@@ -230,18 +336,62 @@ impl cosmic::Application for SpotifyApplet {
         }
 
         let label = self.song_label().unwrap_or_else(|| "Nothing playing".into());
-        // text_button needs an initial message; it's replaced by the popup toggle below.
-        let song = applet
-            .text_button(applet.text(truncate(&label, PANEL_TEXT_MAX_CHARS)), Message::ToggleMute)
+        let (text_width, shown) = if needs_scroll(&label) {
+            let offset = self.scroll_step.saturating_sub(SCROLL_HOLD_STEPS);
+            (Length::Fixed(SCROLL_WIDTH), marquee(&label, offset))
+        } else {
+            (Length::Shrink, label.clone())
+        };
+        let (side_padding, _) = applet.suggested_padding(true);
+        // Fixed width + clip while scrolling, so the panel doesn't re-layout every step.
+        let song_text = cosmic::widget::container(
+            applet
+                .text(shown)
+                .wrapping(cosmic::iced::widget::text::Wrapping::None)
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+        )
+        .width(text_width)
+        .height(Length::Fixed(self.pill_height()))
+        .clip(true);
+        let song = button::custom(song_text)
+            .padding([0, side_padding / 2])
+            .class(cosmic::theme::Button::AppletIcon)
             .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
 
-        let content = Row::new()
+        // The logo also opens the popup.
+        let logo = self
+            .compact(self.logo_button())
+            .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
+
+        let row = Row::new()
             .align_y(Alignment::Center)
-            .push(applet.icon_button("media-skip-backward-symbolic").on_press(Message::Control(Command::Previous)))
-            .push(applet.icon_button(self.play_pause_icon()).on_press(Message::Control(Command::PlayPause)))
-            .push(applet.icon_button("media-skip-forward-symbolic").on_press(Message::Control(Command::Next)))
+            .push(logo)
+            .push(self.compact(applet.icon_button("media-skip-backward-symbolic")).on_press(Message::Control(Command::Previous)))
+            .push(self.compact(applet.icon_button(self.play_pause_icon())).on_press(Message::Control(Command::PlayPause)))
+            .push(self.compact(applet.icon_button("media-skip-forward-symbolic")).on_press(Message::Control(Command::Next)))
             .push(song)
-            .push(applet.icon_button(self.mute_icon()).on_press(Message::ToggleMute));
+            .push(self.compact(applet.icon_button(self.mute_icon())).on_press(Message::ToggleMute));
+
+        // Rounded "pill" background so the applet reads as one unit next to other applets.
+        let content = cosmic::widget::container(row)
+            .padding([0, 4])
+            .class(cosmic::theme::Container::custom(|theme| {
+                let cosmic = theme.cosmic();
+                let bg = cosmic.background(theme.transparent).component.base;
+                cosmic::iced::widget::container::Style {
+                    background: Some(cosmic::iced::Color::from(bg).into()),
+                    border: cosmic::iced::Border {
+                        radius: cosmic.corner_radii.radius_xl.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            }));
+
+        // Centre the shorter pill within the full applet height.
+        let inset = ((self.applet_height() - self.pill_height()) / 2.0).max(0.0);
+        let content = cosmic::widget::container(content).padding([inset, 0.0]);
 
         // Full label in the tooltip, in case the panel text is truncated.
         let with_tooltip = applet.applet_tooltip::<Message>(
