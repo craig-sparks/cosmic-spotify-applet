@@ -6,6 +6,10 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Album art in the popup, next to the title and artist; the Spotify logo is shown
+  while it loads or if it is unavailable ([#3](https://github.com/craig-sparks/cosmic-spotify-applet/issues/3)).
+
 ## [0.1.0] - 2026-11-27
 
 First release.

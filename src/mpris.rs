@@ -44,6 +44,8 @@ pub struct NowPlaying {
     pub playing: bool,
     /// 0.0..=1.0, as reported by the player.
     pub volume: f64,
+    /// Cover image location (`mpris:artUrl`), if the player provides one.
+    pub art_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -85,8 +87,13 @@ async fn snapshot(player: &PlayerProxy<'_>) -> zbus::Result<NowPlaying> {
         .and_then(|v| Vec::<String>::try_from(v).ok())
         .map(|a| a.join(", "))
         .unwrap_or_default();
+    let art_url = meta
+        .get("mpris:artUrl")
+        .and_then(|v| v.try_clone().ok())
+        .and_then(|v| String::try_from(v).ok())
+        .filter(|url| !url.is_empty());
 
-    Ok(NowPlaying { title, artist, playing: status == "Playing", volume })
+    Ok(NowPlaying { title, artist, playing: status == "Playing", volume, art_url })
 }
 
 pub async fn command(cmd: Command) {
