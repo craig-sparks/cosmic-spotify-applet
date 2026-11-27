@@ -10,6 +10,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Appearance settings: show or hide each panel item, title width, scroll speed, and the
   pill and its height. Stored with COSMIC's config system and applied live, no panel
   restart needed. See the README ([#6](https://github.com/craig-sparks/cosmic-spotify-applet/issues/6)).
+- While Spotify isn't running, the logo is greyed out and clicking it starts Spotify
+  (Flatpak, distro package or Snap) ([#15](https://github.com/craig-sparks/cosmic-spotify-applet/issues/15)).
 
 ### Changed
 - More compact defaults for regular-width monitors: previous and mute are hidden in the

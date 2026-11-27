@@ -1,10 +1,12 @@
 mod art;
 mod config;
+mod launch;
 mod marquee;
 mod mpris;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use cosmic::app::{Core, Task};
@@ -23,6 +25,8 @@ const APP_ID: &str = "com.github.craigsparks.CosmicAppletSpotify";
 const SCROLL_HOLD: Duration = Duration::from_secs(2);
 /// Blank space between the end of the text and its repeat while scrolling.
 const SCROLL_GAP: f32 = 48.0;
+/// Opacity of the greyed-out logo shown while Spotify isn't running.
+const STOPPED_LOGO_OPACITY: f32 = 0.45;
 /// Size of the album art in the popup, in logical pixels.
 const POPUP_ART_SIZE: f32 = 96.0;
 /// Forget cached album art once this many covers are stored.
@@ -67,6 +71,8 @@ enum Message {
     RetryArt,
     /// The appearance config changed on disk.
     ConfigChanged(Config),
+    /// Start Spotify (clicked the greyed-out logo while it isn't running).
+    LaunchSpotify,
     /// Album art download finished: (url, image or `None` on failure).
     ArtLoaded(String, Option<image::Handle>),
     PopupClosed(Id),
@@ -157,6 +163,30 @@ impl SpotifyApplet {
         let logo = icon(self.spotify_logo())
             .width(Length::Fixed(w as f32))
             .height(Length::Fixed(h as f32));
+        self.core.applet.button_from_element(logo, true)
+    }
+
+    /// Greyed-out Spotify logo for when Spotify isn't running: the monochrome logo,
+    /// tinted with the panel's text colour at reduced opacity, so it fits any theme.
+    fn stopped_logo_button(&self) -> cosmic::widget::Button<'static, Message> {
+        let (w, h) = self.core.applet.suggested_size(true);
+        let mut named = icon::from_name("com.spotify.Client-symbolic");
+        named.fallback = Some(icon::IconFallback::Names(vec![
+            "spotify-client-symbolic".into(),
+            "spotify-symbolic".into(),
+            "multimedia-player-symbolic".into(),
+        ]));
+        named.symbolic = true;
+        named.size = Some(w);
+        let logo = icon(named.into())
+            .width(Length::Fixed(w as f32))
+            .height(Length::Fixed(h as f32))
+            .class(cosmic::theme::Svg::Custom(Rc::new(|theme| {
+                let mut color: cosmic::iced::Color =
+                    theme.cosmic().background(theme.transparent).on.into();
+                color.a = STOPPED_LOGO_OPACITY;
+                cosmic::iced::widget::svg::Style { color: Some(color) }
+            })));
         self.core.applet.button_from_element(logo, true)
     }
 
@@ -388,6 +418,11 @@ impl cosmic::Application for SpotifyApplet {
             }
             Message::RetryArt => return self.request_art(),
             Message::ConfigChanged(config) => self.config = config,
+            Message::LaunchSpotify => {
+                // Spawning is quick but does a fork/exec; keep it off the UI thread.
+                // Once Spotify is up, the D-Bus watcher switches us to the controls.
+                std::thread::spawn(launch::spotify);
+            }
             Message::Control(cmd) => {
                 // No refresh needed: Spotify signals the resulting change and `watch` picks it up.
                 return cosmic::iced::Task::future(mpris::command(cmd)).discard();
@@ -418,15 +453,24 @@ impl cosmic::Application for SpotifyApplet {
         let applet = &self.core.applet;
         let have_popup = self.popup;
 
+        // Spotify isn't running: a greyed-out logo that launches it when clicked.
+        if self.now_playing.is_none() {
+            let btn = self.stopped_logo_button().on_press(Message::LaunchSpotify);
+            return Element::from(applet.applet_tooltip::<Message>(
+                btn,
+                "Spotify is not running — click to open",
+                self.popup.is_some(),
+                Message::Surface,
+                None,
+            ));
+        }
+
         // Vertical panels have no room for text: show a single icon that opens the popup.
-        if !applet.is_horizontal() || self.now_playing.is_none() {
-            let btn = if self.now_playing.is_some() {
-                applet.icon_button(self.play_pause_icon())
-            } else {
-                applet.icon_button_from_handle(self.spotify_logo())
-            }
-            .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
-            let tip = self.song_label().unwrap_or_else(|| "Spotify is not running".into());
+        if !applet.is_horizontal() {
+            let btn = applet
+                .icon_button(self.play_pause_icon())
+                .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
+            let tip = self.song_label().unwrap_or_else(|| "Spotify".into());
             return Element::from(applet.applet_tooltip::<Message>(
                 btn,
                 tip,
