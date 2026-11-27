@@ -18,7 +18,7 @@ use cosmic::surface::action::{app_popup, destroy_popup};
 use cosmic::widget::{button, icon, image, text};
 use cosmic::Element;
 
-use config::Config;
+use config::{Change, Config};
 use mpris::{Command, NowPlaying};
 
 const APP_ID: &str = "com.github.craigsparks.CosmicAppletSpotify";
@@ -51,11 +51,24 @@ enum ArtState {
     Failed { at: Instant },
 }
 
+/// Which page the popup is showing.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum PopupPage {
+    #[default]
+    NowPlaying,
+    Settings,
+}
+
 #[derive(Default)]
 struct SpotifyApplet {
     core: Core,
     /// User appearance settings; updated live when the config files change.
     config: Config,
+    /// Where `config` is saved; `None` if the config directory is unavailable.
+    config_store: Option<cosmic::cosmic_config::Config>,
+    /// A settings slider being dragged: previewed live, saved on release.
+    settings_drag: Option<Change>,
+    popup_page: PopupPage,
     popup: Option<Id>,
     /// `None` when Spotify isn't running / not reachable over D-Bus.
     now_playing: Option<NowPlaying>,
@@ -87,6 +100,15 @@ enum Message {
     /// Volume slider moved / released.
     VolumeDrag(f64),
     VolumeRelease,
+    /// Switch the popup between now-playing and settings.
+    ShowPage(PopupPage),
+    /// A settings toggle was flipped (saved immediately).
+    SettingToggled(Change),
+    /// A settings slider moved / was released (saved on release).
+    SettingDragged(Change),
+    SettingReleased,
+    /// Delete all saved settings, going back to the defaults.
+    ResetSettings,
     /// Periodic retry while the current track's art has failed to load.
     RetryArt,
     /// The appearance config changed on disk.
@@ -278,7 +300,8 @@ impl SpotifyApplet {
     /// Height of the panel content: a fraction of the applet height when the pill is
     /// on (centred vertically), the full height when it's off.
     fn pill_height(&self) -> f32 {
-        let fraction = if self.config.pill { self.config.pill_height() } else { 1.0 };
+        let config = self.appearance();
+        let fraction = if config.pill { config.pill_height() } else { 1.0 };
         (self.applet_height() * fraction).round()
     }
 
@@ -353,6 +376,7 @@ impl SpotifyApplet {
             move |state: &mut SpotifyApplet| {
                 let new_id = Id::unique();
                 state.popup = Some(new_id);
+                state.popup_page = PopupPage::NowPlaying; // always open on the main page
                 let mut settings = state.core.applet.get_popup_settings(
                     state.core.main_window_id().unwrap(),
                     new_id,
@@ -409,6 +433,129 @@ impl SpotifyApplet {
                     .on_release(Message::VolumeRelease)
                     .width(Length::Fill),
             )
+            .push(self.settings_button())
+            .into()
+    }
+
+    /// The config to draw with: the saved one, plus any slider being dragged on the
+    /// settings page, so the panel previews the change live.
+    fn appearance(&self) -> Config {
+        let mut config = self.config.clone();
+        if let Some(change) = self.settings_drag {
+            config.apply(change);
+        }
+        config
+    }
+
+    /// Apply a settings change and write it to disk.
+    fn save_setting(&mut self, change: Change) {
+        match &self.config_store {
+            Some(store) => {
+                if let Err(err) = self.config.save(store, change) {
+                    eprintln!("cosmic-applet-spotify: couldn't save setting: {err}");
+                }
+            }
+            None => self.config.apply(change), // no config dir: at least apply it for now
+        }
+    }
+
+    /// Settings page: what's shown in the panel, and how it looks.
+    fn settings_view(&self) -> Element<'_, Message> {
+        use cosmic::widget::{settings, toggler};
+
+        let config = self.appearance();
+        let toggle = |label: &'static str, value: bool, change: fn(bool) -> Change| {
+            settings::item(label, toggler(value).on_toggle(move |v| Message::SettingToggled(change(v))))
+        };
+        // A slider plus its current value, e.g. `━━●── 140 px`.
+        let slider = |range, value: f32, change: fn(f32) -> Change, step: f32, label: String| {
+            Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(
+                    cosmic::widget::slider(range, value, move |v| Message::SettingDragged(change(v)))
+                        .step(step)
+                        .on_release(Message::SettingReleased)
+                        .width(Length::Fixed(120.0)),
+                )
+                .push(text::caption(label).width(Length::Fixed(52.0)))
+        };
+
+        let header = Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(
+                button::icon(icon::from_name("go-previous-symbolic"))
+                    .on_press(Message::ShowPage(PopupPage::NowPlaying)),
+            )
+            .push(text::title4("Settings"));
+
+        let panel_items = settings::section()
+            .title("Show in panel")
+            .add(toggle("Spotify logo", config.show_logo, Change::ShowLogo))
+            .add(toggle("Previous", config.show_previous, Change::ShowPrevious))
+            .add(toggle("Play / pause", config.show_play_pause, Change::ShowPlayPause))
+            .add(toggle("Next", config.show_next, Change::ShowNext))
+            .add(toggle("Song title", config.show_title, Change::ShowTitle))
+            .add(toggle("Mute", config.show_mute, Change::ShowMute));
+
+        let mut appearance = settings::section()
+            .title("Appearance")
+            .add(settings::item(
+                "Title width",
+                slider(
+                    40.0..=600.0,
+                    config.title_max_width(),
+                    Change::TitleMaxWidth,
+                    10.0,
+                    format!("{:.0} px", config.title_max_width()),
+                ),
+            ))
+            .add(settings::item(
+                "Scroll speed",
+                slider(
+                    10.0..=100.0,
+                    config.scroll_speed,
+                    Change::ScrollSpeed,
+                    5.0,
+                    format!("{:.0} px/s", config.scroll_speed),
+                ),
+            ))
+            .add(toggle("Background pill", config.pill, Change::Pill));
+        if config.pill {
+            // Shown as a percentage, stored as a fraction.
+            appearance = appearance.add(settings::item(
+                "Pill height",
+                slider(
+                    50.0..=100.0,
+                    config.pill_height() * 100.0,
+                    |percent| Change::PillHeight(percent / 100.0),
+                    5.0,
+                    format!("{:.0}%", config.pill_height() * 100.0),
+                ),
+            ));
+        }
+
+        let reset = button::standard("Reset to defaults").on_press(Message::ResetSettings);
+
+        let content = Column::new()
+            .spacing(16)
+            .push(panel_items)
+            .push(appearance)
+            .push(reset);
+
+        Column::new()
+            .spacing(12)
+            .push(header)
+            // Scroll if the popup can't fit everything (e.g. small screens).
+            .push(cosmic::widget::container(cosmic::widget::scrollable(content)).max_height(440.0))
+            .into()
+    }
+
+    /// Gear button that opens the settings page.
+    fn settings_button(&self) -> Element<'static, Message> {
+        button::icon(icon::from_name("emblem-system-symbolic"))
+            .on_press(Message::ShowPage(PopupPage::Settings))
             .into()
     }
 
@@ -421,6 +568,10 @@ impl SpotifyApplet {
     }
 
     fn popup_content(&self) -> Element<'_, Message> {
+        if self.popup_page == PopupPage::Settings {
+            return cosmic::widget::container(self.settings_view()).padding(16).width(Length::Fill).into();
+        }
+
         let body: Element<_> = match &self.now_playing {
             Some(np) if !np.title.is_empty() => {
                 let controls = Row::new()
@@ -458,7 +609,11 @@ impl SpotifyApplet {
                 }
                 column.push(self.volume_row(np)).into()
             }
-            Some(_) => text::body("Nothing playing").into(),
+            Some(_) => Row::new()
+                .align_y(Alignment::Center)
+                .push(text::body("Nothing playing").width(Length::Fill))
+                .push(self.settings_button())
+                .into(),
             None => text::body("Spotify is not running").into(),
         };
 
@@ -488,6 +643,7 @@ impl cosmic::Application for SpotifyApplet {
         let app = SpotifyApplet {
             core,
             config: Config::load(APP_ID),
+            config_store: Config::store(APP_ID),
             volume_before_mute: volume_memory::load(APP_ID),
             ..Default::default()
         };
@@ -585,6 +741,23 @@ impl cosmic::Application for SpotifyApplet {
             }
             Message::RetryArt => return self.request_art(),
             Message::ConfigChanged(config) => self.config = config,
+            Message::ShowPage(page) => self.popup_page = page,
+            Message::SettingToggled(change) => self.save_setting(change),
+            Message::SettingDragged(change) => self.settings_drag = Some(change),
+            Message::SettingReleased => {
+                if let Some(change) = self.settings_drag.take() {
+                    self.save_setting(change);
+                }
+            }
+            Message::ResetSettings => {
+                self.settings_drag = None;
+                if let Some(store) = &self.config_store
+                    && let Err(err) = Config::reset(store)
+                {
+                    eprintln!("cosmic-applet-spotify: couldn't reset settings: {err}");
+                }
+                self.config = Config::default();
+            }
             Message::LaunchSpotify => {
                 // Spawning is quick but does a fork/exec; keep it off the UI thread.
                 // Once Spotify is up, the D-Bus watcher switches us to the controls.
@@ -654,9 +827,9 @@ impl cosmic::Application for SpotifyApplet {
             applet
                 .text(label.clone())
                 .wrapping(cosmic::iced::widget::text::Wrapping::None),
-            self.config.title_max_width(),
+            self.appearance().title_max_width(),
         )
-        .speed(self.config.scroll_speed)
+        .speed(self.appearance().scroll_speed)
         .hold(SCROLL_HOLD)
         .gap(SCROLL_GAP)
         .animate(playing)
@@ -674,7 +847,7 @@ impl cosmic::Application for SpotifyApplet {
             .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
 
         // Only the items enabled in the config; hidden ones are still in the popup.
-        let config = &self.config;
+        let config = &self.appearance();
         let mut row = Row::new().align_y(Alignment::Center);
         if config.show_logo || !config.shows_anything() {
             row = row.push(logo);
