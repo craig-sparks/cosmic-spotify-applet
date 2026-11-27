@@ -1,5 +1,7 @@
+mod art;
 mod mpris;
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use cosmic::app::{Core, Task};
@@ -7,7 +9,7 @@ use cosmic::iced::widget::{Column, Row};
 use cosmic::iced::window::Id;
 use cosmic::iced::{Alignment, Length, Rectangle, Subscription};
 use cosmic::surface::action::{app_popup, destroy_popup};
-use cosmic::widget::{button, icon, text};
+use cosmic::widget::{button, icon, image, text};
 use cosmic::Element;
 
 use mpris::{Command, NowPlaying};
@@ -25,6 +27,10 @@ const SCROLL_HOLD_STEPS: usize = 8;
 const SCROLL_SEPARATOR: &str = "   •   ";
 /// Pill height as a fraction of the panel's applet height (centred vertically).
 const PILL_HEIGHT_FRACTION: f32 = 0.9;
+/// Size of the album art in the popup, in logical pixels.
+const POPUP_ART_SIZE: f32 = 96.0;
+/// Forget cached album art once this many covers are stored.
+const ART_CACHE_MAX: usize = 20;
 
 fn main() -> cosmic::iced::Result {
     cosmic::applet::run::<SpotifyApplet>(())
@@ -40,6 +46,10 @@ struct SpotifyApplet {
     volume_before_mute: Option<f64>,
     /// Scroll steps since the current label started its loop.
     scroll_step: usize,
+    /// Album art by URL. `None` means loading failed, so don't retry that URL.
+    art_cache: HashMap<String, Option<image::Handle>>,
+    /// URL currently being downloaded, to avoid starting the same download twice.
+    art_loading: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +58,8 @@ enum Message {
     Control(Command),
     ToggleMute,
     ScrollTick,
+    /// Album art download finished: (url, image or `None` on failure).
+    ArtLoaded(String, Option<image::Handle>),
     PopupClosed(Id),
     Surface(cosmic::surface::Action<Message>),
 }
@@ -157,6 +169,45 @@ impl SpotifyApplet {
         }
     }
 
+    /// Start downloading the current track's art, unless it's cached or already loading.
+    fn request_art(&mut self) -> Task<Message> {
+        let Some(url) = self.now_playing.as_ref().and_then(|np| np.art_url.clone()) else {
+            return Task::none();
+        };
+        if self.art_cache.contains_key(&url) || self.art_loading.as_ref() == Some(&url) {
+            return Task::none();
+        }
+        self.art_loading = Some(url.clone());
+        Task::perform(art::fetch(url.clone()), move |handle| {
+            cosmic::Action::App(Message::ArtLoaded(url, handle))
+        })
+    }
+
+    /// The current track's art, if it has finished loading.
+    fn current_art(&self) -> Option<&image::Handle> {
+        let url = self.now_playing.as_ref()?.art_url.as_ref()?;
+        self.art_cache.get(url)?.as_ref()
+    }
+
+    /// Album art, or the Spotify logo as a placeholder while loading / if unavailable.
+    fn art_view(&self) -> Element<'_, Message> {
+        let size = Length::Fixed(POPUP_ART_SIZE);
+        match self.current_art() {
+            Some(handle) => image(handle.clone())
+                .width(size)
+                .height(size)
+                .border_radius([8.0; 4])
+                .into(),
+            None => cosmic::widget::container(
+                icon(self.spotify_logo())
+                    .width(Length::Fixed(POPUP_ART_SIZE / 2.0))
+                    .height(Length::Fixed(POPUP_ART_SIZE / 2.0)),
+            )
+            .center(size)
+            .into(),
+        }
+    }
+
     /// Message that opens the popup anchored to the clicked widget, or closes it if open.
     fn toggle_popup(have_popup: Option<Id>, offset: cosmic::iced::Vector, bounds: Rectangle) -> Message {
         if let Some(id) = have_popup {
@@ -209,12 +260,18 @@ impl SpotifyApplet {
                     )
                     .push(button::icon(icon::from_name(self.mute_icon())).on_press(Message::ToggleMute));
 
-                Column::new()
+                let details = Column::new()
                     .spacing(8)
-                    .align_x(Alignment::Center)
+                    .width(Length::Fill)
                     .push(text::title4(np.title.clone()))
                     .push(text::body(np.artist.clone()))
-                    .push(controls)
+                    .push(controls);
+
+                Row::new()
+                    .spacing(16)
+                    .align_y(Alignment::Center)
+                    .push(self.art_view())
+                    .push(details)
                     .into()
             }
             Some(_) => text::body("Nothing playing").into(),
@@ -275,6 +332,17 @@ impl cosmic::Application for SpotifyApplet {
                 if self.song_label() != old_label {
                     self.scroll_step = 0; // new track: restart from the beginning
                 }
+                return self.request_art();
+            }
+            Message::ArtLoaded(url, handle) => {
+                if self.art_loading.as_ref() == Some(&url) {
+                    self.art_loading = None;
+                }
+                // Simple bound on memory: start over rather than track usage order.
+                if self.art_cache.len() >= ART_CACHE_MAX {
+                    self.art_cache.clear();
+                }
+                self.art_cache.insert(url, handle);
             }
             Message::ScrollTick => {
                 self.scroll_step += 1;
