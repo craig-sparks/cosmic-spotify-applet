@@ -10,6 +10,9 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Seek bar in the popup: elapsed / total time, drag to jump within the track
   ([#5](https://github.com/craig-sparks/cosmic-spotify-applet/issues/5)).
 - Volume slider in the popup, next to the mute button ([#5](https://github.com/craig-sparks/cosmic-spotify-applet/issues/5)).
+- Settings page in the popup (⚙ next to the volume slider): toggles for each panel item,
+  sliders for title width, scroll speed and pill height, pill on/off, and reset to
+  defaults. Slider changes preview live in the panel ([#18](https://github.com/craig-sparks/cosmic-spotify-applet/issues/18)).
 
 ### Fixed
 - Unmuting after an applet restart no longer jumps to 100%: the pre-mute volume is now
