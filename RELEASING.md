@@ -55,6 +55,9 @@ git push -u origin release/vX.Y.Z
 gh pr create --base main --title "Release vX.Y.Z"
 ```
 
+In the description, list the issues the release ships (`Includes #24, #29`), the
+same ones the changelog section links to.
+
 Review, then merge with **"Create a merge commit"**.
 
 ### 5. Tag and publish
