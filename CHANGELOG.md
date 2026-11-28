@@ -6,6 +6,22 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-28
+
+### Added
+- The applet's version is shown at the bottom of the settings page
+  ([#10](https://github.com/craig-sparks/cosmic-spotify-applet/issues/10)).
+- Other media players are supported, not just Spotify: YouTube (or any site) in a
+  browser, VLC, mpv and anything else that speaks MPRIS. If several are open, the
+  one playing is shown (the first to start, if more than one is playing), otherwise
+  the one played most recently. The logo shows the active player's icon
+  ([#24](https://github.com/craig-sparks/cosmic-spotify-applet/issues/24)).
+
+### Changed
+- With no player running (or nothing loaded), the panel shows a generic greyed-out
+  music icon instead of the Spotify logo. Clicking it still starts Spotify
+  ([#24](https://github.com/craig-sparks/cosmic-spotify-applet/issues/24)).
+
 ## [0.4.0] - 2026-11-27
 
 ### Added
@@ -63,7 +79,8 @@ First release.
 - Mute sets Spotify's own volume to 0 and restores the previous level.
 - Event-driven updates from D-Bus signals; follows Spotify starting and quitting.
 
-[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.1.0...v0.2.0
