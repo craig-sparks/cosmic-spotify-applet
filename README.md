@@ -47,7 +47,11 @@ pkill cosmic-panel   # restart the panel to load the new build
 
 ## Configuration
 
-Appearance options live in `~/.config/cosmic/com.github.craigsparks.CosmicAppletSpotify/v1/`,
+Open the popup and click the **⚙ gear** (next to the volume slider) for the settings
+page: choose which items appear in the panel, the title width, scroll speed and the
+background pill. Changes apply immediately; **Reset to defaults** clears them all.
+
+Under the hood, the options live in `~/.config/cosmic/com.github.craigsparks.CosmicAppletSpotify/v1/`,
 one small file per option, named after the option. Changes take effect immediately. You
 don't need to restart the panel. Delete a file to go back to the default.
 

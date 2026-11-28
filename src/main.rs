@@ -3,6 +3,7 @@ mod config;
 mod launch;
 mod marquee;
 mod mpris;
+mod volume_memory;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -17,7 +18,7 @@ use cosmic::surface::action::{app_popup, destroy_popup};
 use cosmic::widget::{button, icon, image, text};
 use cosmic::Element;
 
-use config::Config;
+use config::{Change, Config};
 use mpris::{Command, NowPlaying};
 
 const APP_ID: &str = "com.github.craigsparks.CosmicAppletSpotify";
@@ -25,8 +26,14 @@ const APP_ID: &str = "com.github.craigsparks.CosmicAppletSpotify";
 const SCROLL_HOLD: Duration = Duration::from_secs(2);
 /// Blank space between the end of the text and its repeat while scrolling.
 const SCROLL_GAP: f32 = 48.0;
+/// Volume to unmute to when no pre-mute level was saved (instead of jumping to 100%).
+const UNMUTE_FALLBACK_VOLUME: f64 = 0.5;
+/// How often the playback position is read while the popup is open.
+const POSITION_POLL: Duration = Duration::from_secs(1);
 /// Opacity of the greyed-out logo shown while Spotify isn't running.
 const STOPPED_LOGO_OPACITY: f32 = 0.45;
+/// Minimum gap (px) between a panel icon and the top/bottom of the pill.
+const PILL_ICON_MARGIN: f32 = 2.0;
 /// Size of the album art in the popup, in logical pixels.
 const POPUP_ART_SIZE: f32 = 96.0;
 /// Forget cached album art once this many covers are stored.
@@ -46,16 +53,35 @@ enum ArtState {
     Failed { at: Instant },
 }
 
+/// Which page the popup is showing.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum PopupPage {
+    #[default]
+    NowPlaying,
+    Settings,
+}
+
 #[derive(Default)]
 struct SpotifyApplet {
     core: Core,
     /// User appearance settings; updated live when the config files change.
     config: Config,
+    /// Where `config` is saved; `None` if the config directory is unavailable.
+    config_store: Option<cosmic::cosmic_config::Config>,
+    /// A settings slider being dragged: previewed live, saved on release.
+    settings_drag: Option<Change>,
+    popup_page: PopupPage,
     popup: Option<Id>,
     /// `None` when Spotify isn't running / not reachable over D-Bus.
     now_playing: Option<NowPlaying>,
-    /// Volume to restore when unmuting.
+    /// Volume to restore when unmuting; persisted, so it survives restarts.
     volume_before_mute: Option<f64>,
+    /// Last playback position read from Spotify (only polled while the popup is open).
+    position: Option<Duration>,
+    /// Seek bar position (seconds) while it's being dragged; `None` when not dragging.
+    seek_drag: Option<f64>,
+    /// Volume slider value while it's being dragged; `None` when not dragging.
+    volume_drag: Option<f64>,
     /// Album art by URL. A missing key means we haven't tried that URL yet.
     art_cache: HashMap<String, ArtState>,
     /// URL currently being downloaded, to avoid starting the same download twice.
@@ -67,6 +93,24 @@ enum Message {
     Updated(Option<NowPlaying>),
     Control(Command),
     ToggleMute,
+    /// Time to read the playback position (popup open).
+    PollPosition,
+    PositionRead(Option<Duration>),
+    /// Seek bar moved / released.
+    SeekDrag(f64),
+    SeekRelease,
+    /// Volume slider moved / released.
+    VolumeDrag(f64),
+    VolumeRelease,
+    /// Switch the popup between now-playing and settings.
+    ShowPage(PopupPage),
+    /// A settings toggle was flipped (saved immediately).
+    SettingToggled(Change),
+    /// A settings slider moved / was released (saved on release).
+    SettingDragged(Change),
+    SettingReleased,
+    /// Delete all saved settings, going back to the defaults.
+    ResetSettings,
     /// Periodic retry while the current track's art has failed to load.
     RetryArt,
     /// The appearance config changed on disk.
@@ -80,6 +124,28 @@ enum Message {
 }
 
 /// A number that changes whenever the label does; restarts the scroll on a new track.
+/// What pressing mute should do, given the current volume and the saved pre-mute level:
+/// returns `(new volume, new saved level)`.
+fn toggle_mute(volume: f64, saved: Option<f64>) -> (f64, Option<f64>) {
+    if volume > 0.0 {
+        (0.0, Some(volume)) // mute: remember the level
+    } else {
+        (saved.unwrap_or(UNMUTE_FALLBACK_VOLUME), None) // unmute: restore it
+    }
+}
+
+/// Whether the volume went from 0 (muted) to audible, i.e. something unmuted it.
+fn was_unmuted(old: Option<f64>, new: Option<f64>) -> bool {
+    old.is_some_and(|v| v <= 0.0) && new.is_some_and(|v| v > 0.0)
+}
+
+/// `m:ss`, or `h:mm:ss` for an hour or more.
+fn format_time(time: Duration) -> String {
+    let total = time.as_secs();
+    let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
 fn label_key(label: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     label.hash(&mut hasher);
@@ -116,6 +182,32 @@ mod tests {
     }
 
     #[test]
+    fn mute_saves_the_level_and_unmute_restores_it() {
+        assert_eq!(toggle_mute(0.4, None), (0.0, Some(0.4)));
+        assert_eq!(toggle_mute(0.0, Some(0.4)), (0.4, None));
+    }
+
+    #[test]
+    fn unmute_without_a_saved_level_uses_the_fallback() {
+        assert_eq!(toggle_mute(0.0, None), (UNMUTE_FALLBACK_VOLUME, None));
+    }
+
+    #[test]
+    fn detects_unmuting_from_elsewhere() {
+        assert!(was_unmuted(Some(0.0), Some(0.3)));
+        assert!(!was_unmuted(Some(0.4), Some(0.3))); // just a volume change
+        assert!(!was_unmuted(Some(0.4), Some(0.0))); // that's muting
+        assert!(!was_unmuted(None, Some(0.3))); // Spotify just started
+    }
+
+    #[test]
+    fn formats_times() {
+        assert_eq!(format_time(Duration::from_secs(5)), "0:05");
+        assert_eq!(format_time(Duration::from_secs(258)), "4:18");
+        assert_eq!(format_time(Duration::from_secs(3725)), "1:02:05");
+    }
+
+    #[test]
     fn label_key_changes_with_the_label() {
         assert_eq!(label_key("Song — Artist"), label_key("Song — Artist"));
         assert_ne!(label_key("Song — Artist"), label_key("Other — Artist"));
@@ -145,25 +237,17 @@ impl SpotifyApplet {
 
     /// Full-colour Spotify logo from the icon theme. Name varies by packaging
     /// (Flatpak: `com.spotify.Client`, distro/snap: `spotify-client` / `spotify`).
-    fn spotify_logo(&self) -> icon::Handle {
+    /// `size` is the pixel size it will be drawn at, so the theme picks the
+    /// sharpest bitmap when the icon isn't an SVG.
+    fn spotify_logo(size: u16) -> icon::Handle {
         let mut named = icon::from_name("com.spotify.Client");
         named.fallback = Some(icon::IconFallback::Names(vec![
             "spotify-client".into(),
             "spotify".into(),
             "multimedia-player".into(),
         ]));
-        named.size = Some(self.core.applet.suggested_size(true).0);
+        named.size = Some(size);
         named.into()
-    }
-
-    /// Logo button, sized like the symbolic control icons rather than the larger
-    /// size the panel uses for full-colour icons.
-    fn logo_button(&self) -> cosmic::widget::Button<'static, Message> {
-        let (w, h) = self.core.applet.suggested_size(true);
-        let logo = icon(self.spotify_logo())
-            .width(Length::Fixed(w as f32))
-            .height(Length::Fixed(h as f32));
-        self.core.applet.button_from_element(logo, true)
     }
 
     /// Greyed-out Spotify logo for when Spotify isn't running: the monochrome logo,
@@ -190,14 +274,50 @@ impl SpotifyApplet {
         self.core.applet.button_from_element(logo, true)
     }
 
-    /// Narrow a standard applet button: half the usual side padding, since the
-    /// default is meant for a standalone applet, not a row of controls.
-    /// Also sized to the pill height, so buttons fit inside the shorter pill.
-    fn compact<'a>(&self, btn: cosmic::widget::Button<'a, Message>) -> cosmic::widget::Button<'a, Message> {
-        let (w, _) = self.core.applet.suggested_size(true);
+    /// Icon size for the panel row: the panel's usual symbolic icon size (so we
+    /// match neighbouring applets), shrunk only when the pill is too short to
+    /// hold it with `PILL_ICON_MARGIN` above and below.
+    fn panel_icon_size(&self) -> u16 {
+        let (suggested, _) = self.core.applet.suggested_size(true);
+        let fits = (self.pill_height() - 2.0 * PILL_ICON_MARGIN).floor().max(1.0) as u16;
+        suggested.min(fits)
+    }
+
+    /// A button in the panel row, built here rather than with the applet's
+    /// `icon_button`: that one fixes the icon at the full panel size and adds
+    /// 5 px of padding, so inside a shorter pill the icon was squashed instead of
+    /// resized. Here the icon gets a whole-pixel size that fits, and the button
+    /// is exactly the pill's height with half the usual side padding (the
+    /// default is meant for a standalone applet, not a row of controls).
+    fn panel_button(&self, handle: icon::Handle) -> cosmic::widget::Button<'static, Message> {
+        let size = self.panel_icon_size();
         let (side_padding, _) = self.core.applet.suggested_padding(true);
-        btn.width(Length::Fixed((w + side_padding) as f32))
+        let symbolic = handle.symbolic;
+        let icon = icon(handle).size(size).class(if symbolic {
+            // Same tint libcosmic gives symbolic applet icons.
+            cosmic::theme::Svg::Custom(Rc::new(|theme| cosmic::iced::widget::svg::Style {
+                color: Some(theme.cosmic().background(theme.transparent).on.into()),
+            }))
+        } else {
+            cosmic::theme::Svg::default()
+        });
+        button::custom(cosmic::widget::container(icon).center(Length::Fill))
+            .padding(0)
+            .width(Length::Fixed(f32::from(size + side_padding)))
             .height(Length::Fixed(self.pill_height()))
+            .class(cosmic::theme::Button::AppletIcon)
+    }
+
+    /// Panel button for a symbolic (monochrome) icon from the theme.
+    fn panel_icon_button(&self, name: &'static str) -> cosmic::widget::Button<'static, Message> {
+        let size = self.panel_icon_size();
+        self.panel_button(icon::from_name(name).symbolic(true).size(size).into())
+    }
+
+    /// Logo button, sized like the symbolic control icons rather than the larger
+    /// size the panel uses for full-colour icons.
+    fn logo_button(&self) -> cosmic::widget::Button<'static, Message> {
+        self.panel_button(Self::spotify_logo(self.panel_icon_size()))
     }
 
     /// Full applet height the panel expects (icon + vertical padding).
@@ -210,7 +330,8 @@ impl SpotifyApplet {
     /// Height of the panel content: a fraction of the applet height when the pill is
     /// on (centred vertically), the full height when it's off.
     fn pill_height(&self) -> f32 {
-        let fraction = if self.config.pill { self.config.pill_height() } else { 1.0 };
+        let config = self.appearance();
+        let fraction = if config.pill { config.pill_height() } else { 1.0 };
         (self.applet_height() * fraction).round()
     }
 
@@ -266,7 +387,7 @@ impl SpotifyApplet {
                 .border_radius([8.0; 4])
                 .into(),
             None => cosmic::widget::container(
-                icon(self.spotify_logo())
+                icon(Self::spotify_logo((POPUP_ART_SIZE / 2.0) as u16))
                     .width(Length::Fixed(POPUP_ART_SIZE / 2.0))
                     .height(Length::Fixed(POPUP_ART_SIZE / 2.0)),
             )
@@ -285,6 +406,7 @@ impl SpotifyApplet {
             move |state: &mut SpotifyApplet| {
                 let new_id = Id::unique();
                 state.popup = Some(new_id);
+                state.popup_page = PopupPage::NowPlaying; // always open on the main page
                 let mut settings = state.core.applet.get_popup_settings(
                     state.core.main_window_id().unwrap(),
                     new_id,
@@ -307,7 +429,179 @@ impl SpotifyApplet {
         ))
     }
 
+    /// `1:23 ━━━●─── 4:18`: elapsed time, draggable seek bar, track length.
+    /// `None` if the track length is unknown.
+    fn seek_row(&self, np: &NowPlaying) -> Option<Element<'_, Message>> {
+        let length = np.length.filter(|l| !l.is_zero())?.as_secs_f64();
+        let position = self
+            .seek_drag
+            .or_else(|| self.position.map(|p| p.as_secs_f64()))
+            .unwrap_or(0.0)
+            .min(length);
+        let row = Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(text::caption(format_time(Duration::from_secs_f64(position))))
+            .push(
+                cosmic::widget::slider(0.0..=length, position, Message::SeekDrag)
+                    .on_release(Message::SeekRelease)
+                    .width(Length::Fill),
+            )
+            .push(text::caption(format_time(Duration::from_secs_f64(length))));
+        Some(row.into())
+    }
+
+    /// `🔊 ━━━━━●──`: mute toggle and volume slider.
+    fn volume_row(&self, np: &NowPlaying) -> Element<'_, Message> {
+        Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(button::icon(icon::from_name(self.mute_icon())).on_press(Message::ToggleMute))
+            .push(
+                cosmic::widget::slider(0.0..=1.0, self.volume_drag.unwrap_or(np.volume), Message::VolumeDrag)
+                    .step(0.01)
+                    .on_release(Message::VolumeRelease)
+                    .width(Length::Fill),
+            )
+            .push(self.settings_button())
+            .into()
+    }
+
+    /// The config to draw with: the saved one, plus any slider being dragged on the
+    /// settings page, so the panel previews the change live.
+    fn appearance(&self) -> Config {
+        let mut config = self.config.clone();
+        if let Some(change) = self.settings_drag {
+            config.apply(change);
+        }
+        config
+    }
+
+    /// Apply a settings change and write it to disk.
+    fn save_setting(&mut self, change: Change) {
+        match &self.config_store {
+            Some(store) => {
+                if let Err(err) = self.config.save(store, change) {
+                    eprintln!("cosmic-applet-spotify: couldn't save setting: {err}");
+                }
+            }
+            None => self.config.apply(change), // no config dir: at least apply it for now
+        }
+    }
+
+    /// Settings page: what's shown in the panel, and how it looks.
+    fn settings_view(&self) -> Element<'_, Message> {
+        use cosmic::widget::{settings, toggler};
+
+        let config = self.appearance();
+        let toggle = |label: &'static str, value: bool, change: fn(bool) -> Change| {
+            settings::item(label, toggler(value).on_toggle(move |v| Message::SettingToggled(change(v))))
+        };
+        // A slider plus its current value, e.g. `━━●── 140 px`.
+        let slider = |range, value: f32, change: fn(f32) -> Change, step: f32, label: String| {
+            Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(
+                    cosmic::widget::slider(range, value, move |v| Message::SettingDragged(change(v)))
+                        .step(step)
+                        .on_release(Message::SettingReleased)
+                        .width(Length::Fixed(120.0)),
+                )
+                .push(text::caption(label).width(Length::Fixed(52.0)))
+        };
+
+        let header = Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(
+                button::icon(icon::from_name("go-previous-symbolic"))
+                    .on_press(Message::ShowPage(PopupPage::NowPlaying)),
+            )
+            .push(text::title4("Settings"));
+
+        let panel_items = settings::section()
+            .title("Show in panel")
+            .add(toggle("Spotify logo", config.show_logo, Change::ShowLogo))
+            .add(toggle("Previous", config.show_previous, Change::ShowPrevious))
+            .add(toggle("Play / pause", config.show_play_pause, Change::ShowPlayPause))
+            .add(toggle("Next", config.show_next, Change::ShowNext))
+            .add(toggle("Song title", config.show_title, Change::ShowTitle))
+            .add(toggle("Mute", config.show_mute, Change::ShowMute));
+
+        let mut appearance = settings::section()
+            .title("Appearance")
+            .add(settings::item(
+                "Title width",
+                slider(
+                    40.0..=600.0,
+                    config.title_max_width(),
+                    Change::TitleMaxWidth,
+                    10.0,
+                    format!("{:.0} px", config.title_max_width()),
+                ),
+            ))
+            .add(settings::item(
+                "Scroll speed",
+                slider(
+                    10.0..=100.0,
+                    config.scroll_speed,
+                    Change::ScrollSpeed,
+                    5.0,
+                    format!("{:.0} px/s", config.scroll_speed),
+                ),
+            ))
+            .add(toggle("Background pill", config.pill, Change::Pill));
+        if config.pill {
+            // Shown as a percentage, stored as a fraction.
+            appearance = appearance.add(settings::item(
+                "Pill height",
+                slider(
+                    50.0..=100.0,
+                    config.pill_height() * 100.0,
+                    |percent| Change::PillHeight(percent / 100.0),
+                    5.0,
+                    format!("{:.0}%", config.pill_height() * 100.0),
+                ),
+            ));
+        }
+
+        let reset = button::standard("Reset to defaults").on_press(Message::ResetSettings);
+
+        let content = Column::new()
+            .spacing(16)
+            .push(panel_items)
+            .push(appearance)
+            .push(reset);
+
+        Column::new()
+            .spacing(12)
+            .push(header)
+            // Scroll if the popup can't fit everything (e.g. small screens).
+            .push(cosmic::widget::container(cosmic::widget::scrollable(content)).max_height(440.0))
+            .into()
+    }
+
+    /// Gear button that opens the settings page.
+    fn settings_button(&self) -> Element<'static, Message> {
+        button::icon(icon::from_name("emblem-system-symbolic"))
+            .on_press(Message::ShowPage(PopupPage::Settings))
+            .into()
+    }
+
+    /// Set the saved pre-mute volume, and persist it if it changed.
+    fn set_volume_before_mute(&mut self, volume: Option<f64>) {
+        if self.volume_before_mute != volume {
+            self.volume_before_mute = volume;
+            volume_memory::save(APP_ID, volume);
+        }
+    }
+
     fn popup_content(&self) -> Element<'_, Message> {
+        if self.popup_page == PopupPage::Settings {
+            return cosmic::widget::container(self.settings_view()).padding(16).width(Length::Fill).into();
+        }
+
         let body: Element<_> = match &self.now_playing {
             Some(np) if !np.title.is_empty() => {
                 let controls = Row::new()
@@ -324,8 +618,7 @@ impl SpotifyApplet {
                     .push(
                         button::icon(icon::from_name("media-skip-forward-symbolic"))
                             .on_press(Message::Control(Command::Next)),
-                    )
-                    .push(button::icon(icon::from_name(self.mute_icon())).on_press(Message::ToggleMute));
+                    );
 
                 let details = Column::new()
                     .spacing(8)
@@ -334,14 +627,23 @@ impl SpotifyApplet {
                     .push(text::body(np.artist.clone()))
                     .push(controls);
 
-                Row::new()
+                let top = Row::new()
                     .spacing(16)
                     .align_y(Alignment::Center)
                     .push(self.art_view())
-                    .push(details)
-                    .into()
+                    .push(details);
+
+                let mut column = Column::new().spacing(12).push(top);
+                if let Some(seek) = self.seek_row(np) {
+                    column = column.push(seek);
+                }
+                column.push(self.volume_row(np)).into()
             }
-            Some(_) => text::body("Nothing playing").into(),
+            Some(_) => Row::new()
+                .align_y(Alignment::Center)
+                .push(text::body("Nothing playing").width(Length::Fill))
+                .push(self.settings_button())
+                .into(),
             None => text::body("Spotify is not running").into(),
         };
 
@@ -368,7 +670,13 @@ impl cosmic::Application for SpotifyApplet {
     }
 
     fn init(core: Core, _flags: ()) -> (Self, Task<Message>) {
-        let app = SpotifyApplet { core, config: Config::load(APP_ID), ..Default::default() };
+        let app = SpotifyApplet {
+            core,
+            config: Config::load(APP_ID),
+            config_store: Config::store(APP_ID),
+            volume_before_mute: volume_memory::load(APP_ID),
+            ..Default::default()
+        };
         (app, Task::none())
     }
 
@@ -388,6 +696,12 @@ impl cosmic::Application for SpotifyApplet {
 
         let mut subscriptions = vec![watch, config];
 
+        // Spotify doesn't signal position changes; read it periodically, but only
+        // while the popup (the only place it's shown) is open.
+        if self.popup.is_some() && self.now_playing.is_some() {
+            subscriptions.push(cosmic::iced::time::every(POSITION_POLL).map(|_| Message::PollPosition));
+        }
+
         // Retry failed art on a timer, so it recovers even if Spotify sends no new signals.
         if matches!(self.current_art_state(), Some(ArtState::Failed { .. })) {
             subscriptions.push(cosmic::iced::time::every(ART_RETRY_AFTER).map(|_| Message::RetryArt));
@@ -399,9 +713,48 @@ impl cosmic::Application for SpotifyApplet {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Updated(np) => {
+                let old_volume = self.now_playing.as_ref().map(|np| np.volume);
+                let new_volume = np.as_ref().map(|np| np.volume);
+                let old_track = self.now_playing.as_ref().and_then(|np| np.track_id.clone());
                 self.now_playing = np;
-                return self.request_art();
+
+                // Unmuted by other means (Spotify's own slider, ours): the saved level is stale.
+                if was_unmuted(old_volume, new_volume) {
+                    self.set_volume_before_mute(None);
+                }
+                // New track: the old position no longer applies; read the new one now.
+                let new_track = self.now_playing.as_ref().and_then(|np| np.track_id.clone());
+                let refresh_position = if new_track != old_track && self.popup.is_some() {
+                    self.position = None;
+                    self.update(Message::PollPosition)
+                } else {
+                    Task::none()
+                };
+                return Task::batch([self.request_art(), refresh_position]);
             }
+            Message::PollPosition => {
+                return Task::perform(mpris::position(), |p| cosmic::Action::App(Message::PositionRead(p)));
+            }
+            Message::PositionRead(position) => self.position = position,
+            Message::SeekDrag(seconds) => self.seek_drag = Some(seconds),
+            Message::SeekRelease => {
+                let Some(seconds) = self.seek_drag.take() else { return Task::none() };
+                let Some(track_id) = self.now_playing.as_ref().and_then(|np| np.track_id.clone()) else {
+                    return Task::none();
+                };
+                let position = Duration::from_secs_f64(seconds);
+                self.position = Some(position); // show it right away, before the next poll
+                return self.update(Message::Control(Command::SeekTo { track_id, position }));
+            }
+            Message::VolumeDrag(volume) => {
+                self.volume_drag = Some(volume);
+                if volume > 0.0 {
+                    self.set_volume_before_mute(None); // dragging up is an unmute
+                }
+                // Apply while dragging, so you hear the change.
+                return self.update(Message::Control(Command::SetVolume(volume)));
+            }
+            Message::VolumeRelease => self.volume_drag = None,
             Message::ArtLoaded(url, handle) => {
                 if self.art_loading.as_ref() == Some(&url) {
                     self.art_loading = None;
@@ -418,6 +771,23 @@ impl cosmic::Application for SpotifyApplet {
             }
             Message::RetryArt => return self.request_art(),
             Message::ConfigChanged(config) => self.config = config,
+            Message::ShowPage(page) => self.popup_page = page,
+            Message::SettingToggled(change) => self.save_setting(change),
+            Message::SettingDragged(change) => self.settings_drag = Some(change),
+            Message::SettingReleased => {
+                if let Some(change) = self.settings_drag.take() {
+                    self.save_setting(change);
+                }
+            }
+            Message::ResetSettings => {
+                self.settings_drag = None;
+                if let Some(store) = &self.config_store
+                    && let Err(err) = Config::reset(store)
+                {
+                    eprintln!("cosmic-applet-spotify: couldn't reset settings: {err}");
+                }
+                self.config = Config::default();
+            }
             Message::LaunchSpotify => {
                 // Spawning is quick but does a fork/exec; keep it off the UI thread.
                 // Once Spotify is up, the D-Bus watcher switches us to the controls.
@@ -428,13 +798,11 @@ impl cosmic::Application for SpotifyApplet {
                 return cosmic::iced::Task::future(mpris::command(cmd)).discard();
             }
             Message::ToggleMute => {
-                let Some(np) = &self.now_playing else { return Task::none() };
-                let target = if np.volume > 0.0 {
-                    self.volume_before_mute = Some(np.volume);
-                    0.0
-                } else {
-                    self.volume_before_mute.take().unwrap_or(1.0)
+                let Some(volume) = self.now_playing.as_ref().map(|np| np.volume) else {
+                    return Task::none();
                 };
+                let (target, saved) = toggle_mute(volume, self.volume_before_mute);
+                self.set_volume_before_mute(saved);
                 return self.update(Message::Control(Command::SetVolume(target)));
             }
             Message::PopupClosed(id) => {
@@ -489,9 +857,9 @@ impl cosmic::Application for SpotifyApplet {
             applet
                 .text(label.clone())
                 .wrapping(cosmic::iced::widget::text::Wrapping::None),
-            self.config.title_max_width(),
+            self.appearance().title_max_width(),
         )
-        .speed(self.config.scroll_speed)
+        .speed(self.appearance().scroll_speed)
         .hold(SCROLL_HOLD)
         .gap(SCROLL_GAP)
         .animate(playing)
@@ -505,29 +873,29 @@ impl cosmic::Application for SpotifyApplet {
 
         // The logo also opens the popup.
         let logo = self
-            .compact(self.logo_button())
+            .logo_button()
             .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
 
         // Only the items enabled in the config; hidden ones are still in the popup.
-        let config = &self.config;
+        let config = &self.appearance();
         let mut row = Row::new().align_y(Alignment::Center);
         if config.show_logo || !config.shows_anything() {
             row = row.push(logo);
         }
         if config.show_previous {
-            row = row.push(self.compact(applet.icon_button("media-skip-backward-symbolic")).on_press(Message::Control(Command::Previous)));
+            row = row.push(self.panel_icon_button("media-skip-backward-symbolic").on_press(Message::Control(Command::Previous)));
         }
         if config.show_play_pause {
-            row = row.push(self.compact(applet.icon_button(self.play_pause_icon())).on_press(Message::Control(Command::PlayPause)));
+            row = row.push(self.panel_icon_button(self.play_pause_icon()).on_press(Message::Control(Command::PlayPause)));
         }
         if config.show_next {
-            row = row.push(self.compact(applet.icon_button("media-skip-forward-symbolic")).on_press(Message::Control(Command::Next)));
+            row = row.push(self.panel_icon_button("media-skip-forward-symbolic").on_press(Message::Control(Command::Next)));
         }
         if config.show_title {
             row = row.push(song);
         }
         if config.show_mute {
-            row = row.push(self.compact(applet.icon_button(self.mute_icon())).on_press(Message::ToggleMute));
+            row = row.push(self.panel_icon_button(self.mute_icon()).on_press(Message::ToggleMute));
         }
 
         // Rounded "pill" background so the applet reads as one unit next to other applets.
