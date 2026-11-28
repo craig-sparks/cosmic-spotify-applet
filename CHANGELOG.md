@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/).
 ### Added
 - The applet's version is shown at the bottom of the settings page
   ([#10](https://github.com/craig-sparks/cosmic-spotify-applet/issues/10)).
+- Other media players are supported, not just Spotify: YouTube (or any site) in a
+  browser, VLC, mpv and anything else that speaks MPRIS. If several are open, the
+  one playing is shown (the first to start, if more than one is playing), otherwise
+  the one played most recently. The logo shows the active player's icon
+  ([#24](https://github.com/craig-sparks/cosmic-spotify-applet/issues/24)).
 
 ## [0.4.0] - 2026-11-27
 

@@ -74,11 +74,11 @@ struct SpotifyApplet {
     settings_drag: Option<Change>,
     popup_page: PopupPage,
     popup: Option<Id>,
-    /// `None` when Spotify isn't running / not reachable over D-Bus.
+    /// `None` when no media player (Spotify, a browser, ...) is running.
     now_playing: Option<NowPlaying>,
     /// Volume to restore when unmuting; persisted, so it survives restarts.
     volume_before_mute: Option<f64>,
-    /// Last playback position read from Spotify (only polled while the popup is open).
+    /// Last playback position read from the player (only polled while the popup is open).
     position: Option<Duration>,
     /// Seek bar position (seconds) while it's being dragged; `None` when not dragging.
     seek_drag: Option<f64>,
@@ -326,10 +326,38 @@ impl SpotifyApplet {
         self.panel_button(icon::from_name(name).symbolic(true).size(size).into())
     }
 
+    /// Icon of the player being shown: the Spotify logo, or e.g. the browser's
+    /// icon while YouTube is playing in it.
+    fn player_logo(&self, size: u16) -> icon::Handle {
+        let Some(source) = self.now_playing.as_ref().map(|np| &np.source).filter(|s| !s.is_spotify()) else {
+            return Self::spotify_logo(size);
+        };
+        let mut names = source.icon_names().into_iter();
+        let mut named = icon::from_name(names.next().unwrap_or_else(|| "multimedia-player".into()));
+        named.fallback = Some(icon::IconFallback::Names(
+            names.map(Into::into).chain(["multimedia-player".into()]).collect(),
+        ));
+        named.size = Some(size);
+        named.into()
+    }
+
     /// Logo button, sized like the symbolic control icons rather than the larger
     /// size the panel uses for full-colour icons.
     fn logo_button(&self) -> cosmic::widget::Button<'static, Message> {
-        self.panel_button(Self::spotify_logo(self.panel_icon_size()))
+        self.panel_button(self.player_logo(self.panel_icon_size()))
+    }
+
+    /// Name of the player being shown, e.g. "Spotify" or "Brave".
+    fn player_name(&self) -> String {
+        match self.now_playing.as_ref().map(|np| &np.source) {
+            Some(source) if !source.identity.is_empty() => source.identity.clone(),
+            _ => "Spotify".into(),
+        }
+    }
+
+    /// Bus name of the player being shown, which commands are sent to.
+    fn active_bus(&self) -> Option<String> {
+        self.now_playing.as_ref().map(|np| np.source.bus.clone())
     }
 
     /// Full applet height the panel expects (icon + vertical padding).
@@ -389,7 +417,7 @@ impl SpotifyApplet {
         }
     }
 
-    /// Album art, or the Spotify logo as a placeholder while loading / if unavailable.
+    /// Album art, or the player's logo as a placeholder while loading / if unavailable.
     fn art_view(&self) -> Element<'_, Message> {
         let size = Length::Fixed(POPUP_ART_SIZE);
         match self.current_art() {
@@ -399,7 +427,7 @@ impl SpotifyApplet {
                 .border_radius([8.0; 4])
                 .into(),
             None => cosmic::widget::container(
-                icon(Self::spotify_logo((POPUP_ART_SIZE / 2.0) as u16))
+                icon(self.player_logo((POPUP_ART_SIZE / 2.0) as u16))
                     .width(Length::Fixed(POPUP_ART_SIZE / 2.0))
                     .height(Length::Fixed(POPUP_ART_SIZE / 2.0)),
             )
@@ -534,7 +562,7 @@ impl SpotifyApplet {
 
         let panel_items = settings::section()
             .title("Show in panel")
-            .add(toggle("Spotify logo", config.show_logo, Change::ShowLogo))
+            .add(toggle("Player logo", config.show_logo, Change::ShowLogo))
             .add(toggle("Previous", config.show_previous, Change::ShowPrevious))
             .add(toggle("Play / pause", config.show_play_pause, Change::ShowPlayPause))
             .add(toggle("Next", config.show_next, Change::ShowNext))
@@ -704,7 +732,7 @@ impl cosmic::Application for SpotifyApplet {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        // Initial state + every change Spotify signals over D-Bus.
+        // Initial state + every change a player signals over D-Bus.
         let watch = Subscription::run(mpris::watch).map(Message::Updated);
 
         // Re-read appearance settings whenever their files change.
@@ -715,13 +743,13 @@ impl cosmic::Application for SpotifyApplet {
 
         let mut subscriptions = vec![watch, config];
 
-        // Spotify doesn't signal position changes; read it periodically, but only
+        // Players don't signal position changes; read it periodically, but only
         // while the popup (the only place it's shown) is open.
         if self.popup.is_some() && self.now_playing.is_some() {
             subscriptions.push(cosmic::iced::time::every(POSITION_POLL).map(|_| Message::PollPosition));
         }
 
-        // Retry failed art on a timer, so it recovers even if Spotify sends no new signals.
+        // Retry failed art on a timer, so it recovers even if the player sends no new signals.
         if matches!(self.current_art_state(), Some(ArtState::Failed { .. })) {
             subscriptions.push(cosmic::iced::time::every(ART_RETRY_AFTER).map(|_| Message::RetryArt));
         }
@@ -734,16 +762,19 @@ impl cosmic::Application for SpotifyApplet {
             Message::Updated(np) => {
                 let old_volume = self.now_playing.as_ref().map(|np| np.volume);
                 let new_volume = np.as_ref().map(|np| np.volume);
+                let old_bus = self.active_bus();
                 let old_track = self.now_playing.as_ref().and_then(|np| np.track_id.clone());
                 self.now_playing = np;
+                let same_player = self.active_bus() == old_bus;
 
-                // Unmuted by other means (Spotify's own slider, ours): the saved level is stale.
-                if was_unmuted(old_volume, new_volume) {
+                // Unmuted by other means (the player's own slider, ours): the saved level
+                // is stale. Switching to another player isn't an unmute, though.
+                if same_player && was_unmuted(old_volume, new_volume) {
                     self.set_volume_before_mute(None);
                 }
-                // New track: the old position no longer applies; read the new one now.
+                // New track or player: the old position no longer applies; read the new one now.
                 let new_track = self.now_playing.as_ref().and_then(|np| np.track_id.clone());
-                let refresh_position = if new_track != old_track && self.popup.is_some() {
+                let refresh_position = if (new_track != old_track || !same_player) && self.popup.is_some() {
                     self.position = None;
                     self.update(Message::PollPosition)
                 } else {
@@ -752,7 +783,8 @@ impl cosmic::Application for SpotifyApplet {
                 return Task::batch([self.request_art(), refresh_position]);
             }
             Message::PollPosition => {
-                return Task::perform(mpris::position(), |p| cosmic::Action::App(Message::PositionRead(p)));
+                let Some(bus) = self.active_bus() else { return Task::none() };
+                return Task::perform(mpris::position(bus), |p| cosmic::Action::App(Message::PositionRead(p)));
             }
             Message::PositionRead(position) => self.position = position,
             Message::SeekDrag(seconds) => self.seek_drag = Some(seconds),
@@ -813,8 +845,9 @@ impl cosmic::Application for SpotifyApplet {
                 std::thread::spawn(launch::spotify);
             }
             Message::Control(cmd) => {
-                // No refresh needed: Spotify signals the resulting change and `watch` picks it up.
-                return cosmic::iced::Task::future(mpris::command(cmd)).discard();
+                // No refresh needed: the player signals the resulting change and `watch` picks it up.
+                let Some(bus) = self.active_bus() else { return Task::none() };
+                return cosmic::iced::Task::future(mpris::command(bus, cmd)).discard();
             }
             Message::ToggleMute => {
                 let Some(volume) = self.now_playing.as_ref().map(|np| np.volume) else {
@@ -857,7 +890,7 @@ impl cosmic::Application for SpotifyApplet {
             let btn = applet
                 .icon_button(self.play_pause_icon())
                 .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
-            let tip = self.song_label().unwrap_or_else(|| "Spotify".into());
+            let tip = self.song_label().unwrap_or_else(|| self.player_name());
             return Element::from(applet.applet_tooltip::<Message>(
                 btn,
                 tip,
