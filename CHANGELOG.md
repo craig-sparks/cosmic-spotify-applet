@@ -18,6 +18,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Unmuting after an applet restart no longer jumps to 100%: the pre-mute volume is now
   remembered across restarts, and unmuting with nothing saved goes to 50%
   ([#8](https://github.com/craig-sparks/cosmic-spotify-applet/issues/8)).
+- Panel icons are no longer squashed or clipped when the pill height is reduced: they
+  keep the panel's usual size and shrink cleanly only when the pill is too short.
 
 ## [0.3.0] - 2026-11-27
 
