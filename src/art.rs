@@ -1,8 +1,9 @@
 //! Downloading and decoding album art.
 //!
-//! Spotify's MPRIS metadata gives the cover as `mpris:artUrl` (a 640×640 JPEG on
-//! `https://i.scdn.co/...`). We download it, then decode and shrink it on a
-//! background thread, so the UI only ever receives a small, ready-to-draw image.
+//! Players give the cover as `mpris:artUrl`: Spotify as a 640×640 JPEG on
+//! `https://i.scdn.co/...`, browsers as a `file://` path to the video thumbnail they
+//! saved. We download or read it, then decode and shrink it on a background thread,
+//! so the UI only ever receives a small, ready-to-draw image.
 
 use std::error::Error;
 use std::sync::OnceLock;

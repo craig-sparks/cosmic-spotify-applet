@@ -1,7 +1,9 @@
-//! Remembers Spotify's volume from before muting, across applet restarts.
+//! Remembers the player's volume from before muting, across applet restarts.
 //!
 //! MPRIS has no "mute" flag, only a volume, so muting means setting the volume to 0.
-//! The level to restore has to be stored by us. It's kept in COSMIC's *state* store
+//! The level to restore has to be stored by us. (Browsers are muted through their
+//! audio stream instead, see `audio.rs`, but the applet treats them the same way.)
+//! There is one saved level, shared by all players. It's kept in COSMIC's *state* store
 //! (`~/.local/state/cosmic/<APP_ID>/v1/volume_before_mute`), which is meant for
 //! remembered state rather than user settings.
 

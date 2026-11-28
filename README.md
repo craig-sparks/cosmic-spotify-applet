@@ -122,4 +122,6 @@ rm $cfg/show_mute                  # back to the default
 ## Development
 
 Branching: `main` (releases) ← `develop` ← `feature/*` / `bugfix/*`, merged via pull request.
-See [CHANGELOG.md](CHANGELOG.md) for release history.
+Every pull request references an issue (`Closes #N`); new PRs are pre-filled from
+[the PR template](.github/pull_request_template.md). See [RELEASING.md](RELEASING.md)
+for the full workflow and release steps, and [CHANGELOG.md](CHANGELOG.md) for release history.
