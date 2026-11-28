@@ -5,6 +5,12 @@ Feature and bugfix PRs are **squash-merged** into `develop`. Releases go from `d
 to `main` through a release branch and are merged with a **normal merge commit**
 (never squash, or `main` and `develop` drift apart).
 
+**Every PR references an issue.** Feature and bugfix PRs say `Closes #N`, so the issue
+closes on merge; if the work has no issue yet, open one first and use its number in
+the branch name (`feature/N-slug`, `bugfix/N-slug`). Release PRs list the issues they
+ship instead (`Includes #24, #29`). New PRs are pre-filled from
+[`.github/pull_request_template.md`](.github/pull_request_template.md).
+
 ## Choosing the version
 
 [Semantic versioning](https://semver.org/). While we're on 0.x:
@@ -48,6 +54,9 @@ git commit -am "Prepare release vX.Y.Z"
 git push -u origin release/vX.Y.Z
 gh pr create --base main --title "Release vX.Y.Z"
 ```
+
+In the description, list the issues the release ships (`Includes #24, #29`), the
+same ones the changelog section links to.
 
 Review, then merge with **"Create a merge commit"**.
 

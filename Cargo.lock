@@ -938,11 +938,12 @@ dependencies = [
 
 [[package]]
 name = "cosmic-applet-spotify"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "image",
  "libcosmic",
  "reqwest",
+ "serde_json",
  "tokio",
  "zbus 5.19.0",
 ]

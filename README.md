@@ -47,9 +47,13 @@ If several players are open, the applet shows:
   resume what you just paused;
 - if nothing has played yet, Spotify.
 
+Browsers ignore volume changes over MPRIS, so for them the volume slider and mute
+control the browser's audio stream in the sound server instead (via `pactl`, which
+works with PipeWire and PulseAudio).
+
 ### Limitations
-- Some browsers ignore volume changes over MPRIS, so the volume slider and mute may
-  have no effect on them.
+- A browser plays all its tabs through one audio stream, so muting a YouTube tab
+  mutes the whole browser.
 - Browsers don't report which website is playing, so the panel shows the browser's
   icon rather than the site's.
 
@@ -118,4 +122,6 @@ rm $cfg/show_mute                  # back to the default
 ## Development
 
 Branching: `main` (releases) ← `develop` ← `feature/*` / `bugfix/*`, merged via pull request.
-See [CHANGELOG.md](CHANGELOG.md) for release history.
+Every pull request references an issue (`Closes #N`); new PRs are pre-filled from
+[the PR template](.github/pull_request_template.md). See [RELEASING.md](RELEASING.md)
+for the full workflow and release steps, and [CHANGELOG.md](CHANGELOG.md) for release history.

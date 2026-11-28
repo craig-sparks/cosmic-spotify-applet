@@ -6,6 +6,14 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-11-28
+
+### Fixed
+- Mute and the volume slider now work for browser players (e.g. YouTube in Brave).
+  Browsers ignore MPRIS volume, so the applet controls the browser's audio stream
+  through the sound server instead, and follows changes made elsewhere
+  ([#29](https://github.com/craig-sparks/cosmic-spotify-applet/issues/29)).
+
 ## [0.5.1] - 2026-11-28
 
 ### Changed
@@ -86,7 +94,8 @@ First release.
 - Mute sets Spotify's own volume to 0 and restores the previous level.
 - Event-driven updates from D-Bus signals; follows Spotify starting and quitting.
 
-[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.3.0...v0.4.0
