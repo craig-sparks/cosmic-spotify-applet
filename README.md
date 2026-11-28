@@ -17,6 +17,23 @@ Spotify is playing and lets you control it from the panel.
 It talks to Spotify over [MPRIS](https://specifications.freedesktop.org/mpris-spec/latest/)
 (D-Bus), so it works with the regular, Flatpak and Snap Spotify clients.
 
+### Other players (YouTube in a browser, VLC, …)
+
+Any app that publishes an MPRIS player is picked up too. That includes browsers
+(Brave, Chrome, Chromium, Firefox, …) for YouTube and other sites, and players like
+VLC or mpv. The logo switches to that app's icon while it's shown.
+
+If several players are open, the applet shows:
+
+- the one that's **playing**. If more than one is playing, the one that **started
+  first** keeps the panel, so an autoplaying video elsewhere doesn't take over;
+- if nothing is playing, the one that **was playing most recently**, so you can
+  resume what you just paused;
+- if nothing has played yet, Spotify.
+
+Some browsers ignore volume changes over MPRIS, so the volume slider and mute may
+have no effect on them.
+
 ## Building and installing
 
 Requires a recent stable Rust toolchain (edition 2024), the usual libcosmic build
@@ -57,7 +74,7 @@ don't need to restart the panel. Delete a file to go back to the default.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `show_logo` | `true` | Spotify logo (also opens the popup) |
+| `show_logo` | `true` | Player logo: Spotify, or e.g. the browser's icon (also opens the popup) |
 | `show_previous` | `false` | ⏮ button |
 | `show_play_pause` | `true` | ⏯ button |
 | `show_next` | `true` | ⏭ button |
