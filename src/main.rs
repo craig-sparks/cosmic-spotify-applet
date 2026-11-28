@@ -32,6 +32,8 @@ const UNMUTE_FALLBACK_VOLUME: f64 = 0.5;
 const POSITION_POLL: Duration = Duration::from_secs(1);
 /// Opacity of the greyed-out logo shown while Spotify isn't running.
 const STOPPED_LOGO_OPACITY: f32 = 0.45;
+/// Minimum gap (px) between a panel icon and the top/bottom of the pill.
+const PILL_ICON_MARGIN: f32 = 2.0;
 /// Size of the album art in the popup, in logical pixels.
 const POPUP_ART_SIZE: f32 = 96.0;
 /// Forget cached album art once this many covers are stored.
@@ -235,25 +237,17 @@ impl SpotifyApplet {
 
     /// Full-colour Spotify logo from the icon theme. Name varies by packaging
     /// (Flatpak: `com.spotify.Client`, distro/snap: `spotify-client` / `spotify`).
-    fn spotify_logo(&self) -> icon::Handle {
+    /// `size` is the pixel size it will be drawn at, so the theme picks the
+    /// sharpest bitmap when the icon isn't an SVG.
+    fn spotify_logo(size: u16) -> icon::Handle {
         let mut named = icon::from_name("com.spotify.Client");
         named.fallback = Some(icon::IconFallback::Names(vec![
             "spotify-client".into(),
             "spotify".into(),
             "multimedia-player".into(),
         ]));
-        named.size = Some(self.core.applet.suggested_size(true).0);
+        named.size = Some(size);
         named.into()
-    }
-
-    /// Logo button, sized like the symbolic control icons rather than the larger
-    /// size the panel uses for full-colour icons.
-    fn logo_button(&self) -> cosmic::widget::Button<'static, Message> {
-        let (w, h) = self.core.applet.suggested_size(true);
-        let logo = icon(self.spotify_logo())
-            .width(Length::Fixed(w as f32))
-            .height(Length::Fixed(h as f32));
-        self.core.applet.button_from_element(logo, true)
     }
 
     /// Greyed-out Spotify logo for when Spotify isn't running: the monochrome logo,
@@ -280,14 +274,50 @@ impl SpotifyApplet {
         self.core.applet.button_from_element(logo, true)
     }
 
-    /// Narrow a standard applet button: half the usual side padding, since the
-    /// default is meant for a standalone applet, not a row of controls.
-    /// Also sized to the pill height, so buttons fit inside the shorter pill.
-    fn compact<'a>(&self, btn: cosmic::widget::Button<'a, Message>) -> cosmic::widget::Button<'a, Message> {
-        let (w, _) = self.core.applet.suggested_size(true);
+    /// Icon size for the panel row: the panel's usual symbolic icon size (so we
+    /// match neighbouring applets), shrunk only when the pill is too short to
+    /// hold it with `PILL_ICON_MARGIN` above and below.
+    fn panel_icon_size(&self) -> u16 {
+        let (suggested, _) = self.core.applet.suggested_size(true);
+        let fits = (self.pill_height() - 2.0 * PILL_ICON_MARGIN).floor().max(1.0) as u16;
+        suggested.min(fits)
+    }
+
+    /// A button in the panel row, built here rather than with the applet's
+    /// `icon_button`: that one fixes the icon at the full panel size and adds
+    /// 5 px of padding, so inside a shorter pill the icon was squashed instead of
+    /// resized. Here the icon gets a whole-pixel size that fits, and the button
+    /// is exactly the pill's height with half the usual side padding (the
+    /// default is meant for a standalone applet, not a row of controls).
+    fn panel_button(&self, handle: icon::Handle) -> cosmic::widget::Button<'static, Message> {
+        let size = self.panel_icon_size();
         let (side_padding, _) = self.core.applet.suggested_padding(true);
-        btn.width(Length::Fixed((w + side_padding) as f32))
+        let symbolic = handle.symbolic;
+        let icon = icon(handle).size(size).class(if symbolic {
+            // Same tint libcosmic gives symbolic applet icons.
+            cosmic::theme::Svg::Custom(Rc::new(|theme| cosmic::iced::widget::svg::Style {
+                color: Some(theme.cosmic().background(theme.transparent).on.into()),
+            }))
+        } else {
+            cosmic::theme::Svg::default()
+        });
+        button::custom(cosmic::widget::container(icon).center(Length::Fill))
+            .padding(0)
+            .width(Length::Fixed(f32::from(size + side_padding)))
             .height(Length::Fixed(self.pill_height()))
+            .class(cosmic::theme::Button::AppletIcon)
+    }
+
+    /// Panel button for a symbolic (monochrome) icon from the theme.
+    fn panel_icon_button(&self, name: &'static str) -> cosmic::widget::Button<'static, Message> {
+        let size = self.panel_icon_size();
+        self.panel_button(icon::from_name(name).symbolic(true).size(size).into())
+    }
+
+    /// Logo button, sized like the symbolic control icons rather than the larger
+    /// size the panel uses for full-colour icons.
+    fn logo_button(&self) -> cosmic::widget::Button<'static, Message> {
+        self.panel_button(Self::spotify_logo(self.panel_icon_size()))
     }
 
     /// Full applet height the panel expects (icon + vertical padding).
@@ -357,7 +387,7 @@ impl SpotifyApplet {
                 .border_radius([8.0; 4])
                 .into(),
             None => cosmic::widget::container(
-                icon(self.spotify_logo())
+                icon(Self::spotify_logo((POPUP_ART_SIZE / 2.0) as u16))
                     .width(Length::Fixed(POPUP_ART_SIZE / 2.0))
                     .height(Length::Fixed(POPUP_ART_SIZE / 2.0)),
             )
@@ -843,7 +873,7 @@ impl cosmic::Application for SpotifyApplet {
 
         // The logo also opens the popup.
         let logo = self
-            .compact(self.logo_button())
+            .logo_button()
             .on_press_with_rectangle(move |o, b| Self::toggle_popup(have_popup, o, b));
 
         // Only the items enabled in the config; hidden ones are still in the popup.
@@ -853,19 +883,19 @@ impl cosmic::Application for SpotifyApplet {
             row = row.push(logo);
         }
         if config.show_previous {
-            row = row.push(self.compact(applet.icon_button("media-skip-backward-symbolic")).on_press(Message::Control(Command::Previous)));
+            row = row.push(self.panel_icon_button("media-skip-backward-symbolic").on_press(Message::Control(Command::Previous)));
         }
         if config.show_play_pause {
-            row = row.push(self.compact(applet.icon_button(self.play_pause_icon())).on_press(Message::Control(Command::PlayPause)));
+            row = row.push(self.panel_icon_button(self.play_pause_icon()).on_press(Message::Control(Command::PlayPause)));
         }
         if config.show_next {
-            row = row.push(self.compact(applet.icon_button("media-skip-forward-symbolic")).on_press(Message::Control(Command::Next)));
+            row = row.push(self.panel_icon_button("media-skip-forward-symbolic").on_press(Message::Control(Command::Next)));
         }
         if config.show_title {
             row = row.push(song);
         }
         if config.show_mute {
-            row = row.push(self.compact(applet.icon_button(self.mute_icon())).on_press(Message::ToggleMute));
+            row = row.push(self.panel_icon_button(self.mute_icon()).on_press(Message::ToggleMute));
         }
 
         // Rounded "pill" background so the applet reads as one unit next to other applets.
