@@ -1,13 +1,13 @@
 [Desktop Entry]
 Name=Spotify Applet
-Comment=Now playing and controls for Spotify
+Comment=Now playing and controls for Spotify, YouTube and other media players
 Type=Application
 Icon=multimedia-player-symbolic
 Exec=cosmic-applet-spotify
 Terminal=false
 StartupNotify=true
 Categories=COSMIC
-Keywords=COSMIC;Spotify;
+Keywords=COSMIC;Spotify;YouTube;Music;Media;Player;MPRIS;
 NoDisplay=true
 X-CosmicApplet=true
 X-CosmicHoverPopup=Auto

@@ -6,6 +6,13 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-28
+
+### Changed
+- README describes the applet as working with Spotify, YouTube in a browser and other
+  MPRIS players, and lists the popup's features. The applet's description in COSMIC's
+  applet list says the same.
+
 ## [0.5.0] - 2026-11-28
 
 ### Added
@@ -79,7 +86,8 @@ First release.
 - Mute sets Spotify's own volume to 0 and restores the previous level.
 - Event-driven updates from D-Bus signals; follows Spotify starting and quitting.
 
-[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.2.0...v0.3.0
