@@ -6,6 +6,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-27
+
 ### Added
 - Seek bar in the popup: elapsed / total time, drag to jump within the track
   ([#5](https://github.com/craig-sparks/cosmic-spotify-applet/issues/5)).
@@ -19,7 +21,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
   remembered across restarts, and unmuting with nothing saved goes to 50%
   ([#8](https://github.com/craig-sparks/cosmic-spotify-applet/issues/8)).
 - Panel icons are no longer squashed or clipped when the pill height is reduced: they
-  keep the panel's usual size and shrink cleanly only when the pill is too short.
+  keep the panel's usual size and shrink cleanly only when the pill is too short
+  ([#21](https://github.com/craig-sparks/cosmic-spotify-applet/pull/21)).
 
 ## [0.3.0] - 2026-11-27
 
@@ -60,7 +63,8 @@ First release.
 - Mute sets Spotify's own volume to 0 and restores the previous level.
 - Event-driven updates from D-Bus signals; follows Spotify starting and quitting.
 
-[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/craig-sparks/cosmic-spotify-applet/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/craig-sparks/cosmic-spotify-applet/releases/tag/v0.1.0
