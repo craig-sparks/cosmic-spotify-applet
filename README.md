@@ -47,9 +47,13 @@ If several players are open, the applet shows:
   resume what you just paused;
 - if nothing has played yet, Spotify.
 
+Browsers ignore volume changes over MPRIS, so for them the volume slider and mute
+control the browser's audio stream in the sound server instead (via `pactl`, which
+works with PipeWire and PulseAudio).
+
 ### Limitations
-- Some browsers ignore volume changes over MPRIS, so the volume slider and mute may
-  have no effect on them.
+- A browser plays all its tabs through one audio stream, so muting a YouTube tab
+  mutes the whole browser.
 - Browsers don't report which website is playing, so the panel shows the browser's
   icon rather than the site's.
 

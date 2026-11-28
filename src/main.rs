@@ -1,4 +1,5 @@
 mod art;
+mod audio;
 mod config;
 mod launch;
 mod marquee;
@@ -857,8 +858,10 @@ impl cosmic::Application for SpotifyApplet {
             }
             Message::Control(cmd) => {
                 // No refresh needed: the player signals the resulting change and `watch` picks it up.
-                let Some(bus) = self.active_bus() else { return Task::none() };
-                return cosmic::iced::Task::future(mpris::command(bus, cmd)).discard();
+                let Some(source) = self.now_playing.as_ref().map(|np| np.source.clone()) else {
+                    return Task::none();
+                };
+                return cosmic::iced::Task::future(mpris::command(source, cmd)).discard();
             }
             Message::ToggleMute => {
                 let Some(volume) = self.now_playing.as_ref().map(|np| np.volume) else {

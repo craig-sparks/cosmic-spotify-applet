@@ -6,6 +6,12 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Mute and the volume slider now work for browser players (e.g. YouTube in Brave).
+  Browsers ignore MPRIS volume, so the applet controls the browser's audio stream
+  through the sound server instead, and follows changes made elsewhere
+  ([#29](https://github.com/craig-sparks/cosmic-spotify-applet/issues/29)).
+
 ## [0.5.1] - 2026-11-28
 
 ### Changed

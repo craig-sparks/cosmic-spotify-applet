@@ -80,6 +80,21 @@ impl Source {
         self.bus == SPOTIFY_BUS
     }
 
+    /// Lower-case app part of the bus name: `…MediaPlayer2.brave.instance2` → "brave".
+    fn app(&self) -> String {
+        self.bus
+            .strip_prefix(MPRIS_PREFIX)
+            .and_then(|rest| rest.split('.').next())
+            .unwrap_or_default()
+            .to_lowercase()
+    }
+
+    /// Whether this is a web browser. Browsers ignore MPRIS volume, so their volume
+    /// and mute go through their audio stream instead (see [`crate::audio`]).
+    pub fn is_browser(&self) -> bool {
+        !browser_icon_names(&self.app()).is_empty()
+    }
+
     /// Icon theme names to try for this player's app icon, best first.
     ///
     /// The desktop entry is the reliable one. Browsers often leave it out, so we also
@@ -95,14 +110,8 @@ impl Source {
         if let Some(entry) = &self.desktop_entry {
             add(entry);
         }
-        // "org.mpris.MediaPlayer2.brave.instance2" → "brave"
-        let app = self
-            .bus
-            .strip_prefix(MPRIS_PREFIX)
-            .and_then(|rest| rest.split('.').next())
-            .unwrap_or_default()
-            .to_lowercase();
-        for &known in known_icon_names(&app) {
+        let app = self.app();
+        for &known in browser_icon_names(&app) {
             add(known);
         }
         add(&app);
@@ -111,9 +120,10 @@ impl Source {
     }
 }
 
-/// Icon names for apps whose MPRIS player has no `DesktopEntry`, keyed by the app
-/// part of the bus name. Flatpak ID first, then the usual distro package names.
-fn known_icon_names(app: &str) -> &'static [&'static str] {
+/// Icon names for browsers, whose MPRIS players often have no `DesktopEntry`, keyed
+/// by the app part of the bus name. Flatpak ID first, then the usual distro package
+/// names. An empty list means "not a browser we know".
+fn browser_icon_names(app: &str) -> &'static [&'static str] {
     match app {
         "brave" => &["com.brave.Browser", "brave-browser", "brave"],
         "chromium" => &["org.chromium.Chromium", "chromium", "chromium-browser"],
@@ -187,7 +197,13 @@ async fn source(conn: &Connection, bus: &str) -> zbus::Result<Source> {
 async fn snapshot(player: &PlayerProxy<'_>, source: &Source) -> zbus::Result<NowPlaying> {
     let status = player.playback_status().await?;
     let meta = player.metadata().await?;
-    let volume = player.volume().await.unwrap_or(1.0);
+    let mut volume = player.volume().await.unwrap_or(1.0);
+    // Browsers always report 1.0 here; their real level is their audio stream's.
+    if source.is_browser()
+        && let Some(stream) = crate::audio::state(source).await
+    {
+        volume = if stream.muted { 0.0 } else { stream.volume };
+    }
 
     let title = meta
         .get("xesam:title")
@@ -231,10 +247,17 @@ async fn snapshot(player: &PlayerProxy<'_>, source: &Source) -> zbus::Result<Now
     })
 }
 
-/// Send `cmd` to the player at `bus`. Failures are ignored: the player may have just quit.
-pub async fn command(bus: String, cmd: Command) {
+/// Send `cmd` to the player `source`. Failures are ignored: the player may have just quit.
+pub async fn command(source: Source, cmd: Command) {
+    // Browsers ignore MPRIS volume: set their audio stream instead, if they have one.
+    if let Command::SetVolume(v) = cmd
+        && source.is_browser()
+        && crate::audio::set_volume(&source, v).await
+    {
+        return;
+    }
     let Ok(conn) = connection().await else { return };
-    let Ok(p) = player(conn, &bus).await else { return };
+    let Ok(p) = player(conn, &source.bus).await else { return };
     let _ = match cmd {
         Command::PlayPause => p.play_pause().await,
         Command::Next => p.next().await,
@@ -373,6 +396,15 @@ impl Players {
         }
     }
 
+    /// Re-read every browser player, after their audio stream changed.
+    async fn refresh_browsers(&mut self) {
+        let browsers: Vec<String> =
+            self.map.iter().filter(|(_, t)| t.source.is_browser()).map(|(bus, _)| bus.clone()).collect();
+        for bus in browsers {
+            self.refresh(&bus).await;
+        }
+    }
+
     /// Well-known name of the player whose bus connection is `owner`.
     fn bus_owned_by(&self, owner: &str) -> Option<String> {
         self.map.iter().find(|(_, t)| t.owner == owner).map(|(bus, _)| bus.clone())
@@ -426,6 +458,9 @@ async fn watch_session(output: &mut Sender<Option<NowPlaying>>) -> zbus::Result<
         .path(MPRIS_PATH)?
         .build();
     let mut prop_changes = MessageStream::for_match_rule(rule, conn, None).await?;
+    // Browser volume lives in the sound server, which doesn't use MPRIS signals.
+    // `None` if `pactl` is missing; browser volume then just isn't followed.
+    let mut audio_events = crate::audio::Events::subscribe();
 
     let mut players = Players { discovering: true, ..Default::default() };
     for name in dbus.list_names().await? {
@@ -454,6 +489,13 @@ async fn watch_session(output: &mut Sender<Option<NowPlaying>>) -> zbus::Result<
                 let sender = msg.header().sender().map(|s| s.to_string());
                 if let Some(bus) = sender.and_then(|s| players.bus_owned_by(&s)) {
                     players.refresh(&bus).await;
+                }
+            }
+            // `if` guard: without `pactl` this branch is skipped entirely.
+            event = async { audio_events.as_mut()?.next().await }, if audio_events.is_some() => {
+                match event {
+                    Some(()) => players.refresh_browsers().await,
+                    None => audio_events = None, // pactl exited; stop listening
                 }
             }
             change = owner_changes.next() => {
