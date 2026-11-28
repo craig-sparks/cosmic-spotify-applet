@@ -30,7 +30,10 @@ const SCROLL_GAP: f32 = 48.0;
 const UNMUTE_FALLBACK_VOLUME: f64 = 0.5;
 /// How often the playback position is read while the popup is open.
 const POSITION_POLL: Duration = Duration::from_secs(1);
-/// Opacity of the greyed-out logo shown while Spotify isn't running.
+/// Generic "media" icon for when there's nothing to show a player's logo for,
+/// best first: a music note in the COSMIC theme, then Adwaita equivalents.
+const GENERIC_MEDIA_ICONS: &[&str] = &["audio-x-generic-symbolic", "multimedia-player-symbolic", "emblem-music-symbolic"];
+/// Opacity of the greyed-out icon shown while no player is running.
 const STOPPED_LOGO_OPACITY: f32 = 0.45;
 /// Minimum gap (px) between a panel icon and the top/bottom of the pill.
 const PILL_ICON_MARGIN: f32 = 2.0;
@@ -262,19 +265,22 @@ impl SpotifyApplet {
         named.into()
     }
 
-    /// Greyed-out Spotify logo for when Spotify isn't running: the monochrome logo,
-    /// tinted with the panel's text colour at reduced opacity, so it fits any theme.
+    /// The generic media icon (see [`GENERIC_MEDIA_ICONS`]), as a symbolic icon.
+    fn generic_media_icon(size: u16) -> icon::Handle {
+        let mut named = icon::from_name(GENERIC_MEDIA_ICONS[0]);
+        named.fallback = Some(icon::IconFallback::Names(
+            GENERIC_MEDIA_ICONS[1..].iter().map(|&n| n.into()).collect(),
+        ));
+        named.symbolic = true;
+        named.size = Some(size);
+        named.into()
+    }
+
+    /// Greyed-out media icon for when no player is running: tinted with the panel's
+    /// text colour at reduced opacity, so it fits any theme.
     fn stopped_logo_button(&self) -> cosmic::widget::Button<'static, Message> {
         let (w, h) = self.core.applet.suggested_size(true);
-        let mut named = icon::from_name("com.spotify.Client-symbolic");
-        named.fallback = Some(icon::IconFallback::Names(vec![
-            "spotify-client-symbolic".into(),
-            "spotify-symbolic".into(),
-            "multimedia-player-symbolic".into(),
-        ]));
-        named.symbolic = true;
-        named.size = Some(w);
-        let logo = icon(named.into())
+        let logo = icon(Self::generic_media_icon(w))
             .width(Length::Fixed(w as f32))
             .height(Length::Fixed(h as f32))
             .class(cosmic::theme::Svg::Custom(Rc::new(|theme| {
@@ -327,11 +333,16 @@ impl SpotifyApplet {
     }
 
     /// Icon of the player being shown: the Spotify logo, or e.g. the browser's
-    /// icon while YouTube is playing in it.
+    /// icon while YouTube is playing in it. A player with no track loaded gets the
+    /// generic media icon, since there's nothing of its to show.
     fn player_logo(&self, size: u16) -> icon::Handle {
-        let Some(source) = self.now_playing.as_ref().map(|np| &np.source).filter(|s| !s.is_spotify()) else {
-            return Self::spotify_logo(size);
+        let Some(np) = self.now_playing.as_ref().filter(|np| !np.title.is_empty()) else {
+            return Self::generic_media_icon(size);
         };
+        let source = &np.source;
+        if source.is_spotify() {
+            return Self::spotify_logo(size);
+        }
         let mut names = source.icon_names().into_iter();
         let mut named = icon::from_name(names.next().unwrap_or_else(|| "multimedia-player".into()));
         named.fallback = Some(icon::IconFallback::Names(
@@ -873,12 +884,12 @@ impl cosmic::Application for SpotifyApplet {
         let applet = &self.core.applet;
         let have_popup = self.popup;
 
-        // Spotify isn't running: a greyed-out logo that launches it when clicked.
+        // No player is running: a greyed-out media icon that launches Spotify when clicked.
         if self.now_playing.is_none() {
             let btn = self.stopped_logo_button().on_press(Message::LaunchSpotify);
             return Element::from(applet.applet_tooltip::<Message>(
                 btn,
-                "Spotify is not running — click to open",
+                "Nothing playing — click to open Spotify",
                 self.popup.is_some(),
                 Message::Surface,
                 None,
