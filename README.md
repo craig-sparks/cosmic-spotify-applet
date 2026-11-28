@@ -1,7 +1,9 @@
 # COSMIC Spotify Applet
 
-A panel applet for the [COSMIC](https://system76.com/cosmic) desktop that shows what
-Spotify is playing and lets you control it from the panel.
+A panel applet for the [COSMIC](https://system76.com/cosmic) desktop that shows what's
+playing and lets you control it from the panel. It's built around **Spotify**, but it
+also works with **YouTube in a browser**, VLC, mpv and any other media player that
+supports MPRIS.
 
 ```
 ╭──────────────────────────────────────────────╮
@@ -9,19 +11,33 @@ Spotify is playing and lets you control it from the panel.
 ╰──────────────────────────────────────────────╯
 ```
 
-- Previous / play-pause / next and mute, right in the panel
-- Current song and artist, scrolling when it's too long to fit
-- Click the logo or the song for a popup with track details
-- Updates instantly when Spotify changes track, pauses, starts or quits
+(Every item can be switched on or off; ⏮ and 🔊 are hidden by default.)
 
-It talks to Spotify over [MPRIS](https://specifications.freedesktop.org/mpris-spec/latest/)
-(D-Bus), so it works with the regular, Flatpak and Snap Spotify clients.
+### In the panel
+- Previous / play-pause / next and mute buttons
+- Current title and artist (or video and channel), scrolling smoothly when too long to fit
+- The active player's icon: the Spotify logo, or e.g. your browser's icon while YouTube plays
+- With no player running, a greyed-out music note; click it to start Spotify
 
-### Other players (YouTube in a browser, VLC, …)
+### In the popup
+Click the logo or the title to open it:
+- Album art or video thumbnail, title and artist, with playback controls
+- Seek bar with elapsed / total time; drag to jump within the track
+- Volume slider and mute. Unmuting restores your previous level, even after a restart
+- ⚙ settings page for what appears in the panel and how it looks (see [Configuration](#configuration))
 
-Any app that publishes an MPRIS player is picked up too. That includes browsers
-(Brave, Chrome, Chromium, Firefox, …) for YouTube and other sites, and players like
-VLC or mpv. The logo switches to that app's icon while it's shown.
+Updates are instant: the applet reacts as soon as a player changes track, pauses,
+starts or quits.
+
+## Supported players
+
+The applet talks to players over [MPRIS](https://specifications.freedesktop.org/mpris-spec/latest/),
+the standard Linux media-player interface on D-Bus.
+
+- **Spotify:** the regular, Flatpak and Snap clients.
+- **Browsers:** Brave, Chrome, Chromium, Firefox and others publish a player for each
+  tab playing media, so YouTube, YouTube Music and other sites show up.
+- **Other apps:** VLC, mpv, Rhythmbox, podcast apps and anything else that supports MPRIS.
 
 If several players are open, the applet shows:
 
@@ -31,8 +47,11 @@ If several players are open, the applet shows:
   resume what you just paused;
 - if nothing has played yet, Spotify.
 
-Some browsers ignore volume changes over MPRIS, so the volume slider and mute may
-have no effect on them.
+### Limitations
+- Some browsers ignore volume changes over MPRIS, so the volume slider and mute may
+  have no effect on them.
+- Browsers don't report which website is playing, so the panel shows the browser's
+  icon rather than the site's.
 
 ## Building and installing
 
