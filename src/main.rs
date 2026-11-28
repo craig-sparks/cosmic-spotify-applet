@@ -34,6 +34,8 @@ const POSITION_POLL: Duration = Duration::from_secs(1);
 const STOPPED_LOGO_OPACITY: f32 = 0.45;
 /// Minimum gap (px) between a panel icon and the top/bottom of the pill.
 const PILL_ICON_MARGIN: f32 = 2.0;
+/// Opacity of small print such as the version line on the settings page.
+const DIMMED_TEXT_OPACITY: f32 = 0.75;
 /// Size of the album art in the popup, in logical pixels.
 const POPUP_ART_SIZE: f32 = 96.0;
 /// Forget cached album art once this many covers are stored.
@@ -121,6 +123,16 @@ enum Message {
     ArtLoaded(String, Option<image::Handle>),
     PopupClosed(Id),
     Surface(cosmic::surface::Action<Message>),
+}
+
+/// Style for small print (the version line): the normal text colour, faded.
+/// A plain `fn`, not a closure, because `Text::Custom` takes a function pointer.
+fn dimmed_text(theme: &cosmic::Theme) -> cosmic::iced::widget::text::Style {
+    let mut color: cosmic::iced::Color = theme.cosmic().background(theme.transparent).on.into();
+    color.a = DIMMED_TEXT_OPACITY;
+    // Only the colour changes; the selection colours keep their defaults
+    // (this text isn't selectable anyway).
+    cosmic::iced::widget::text::Style { color: Some(color), ..Default::default() }
 }
 
 /// A number that changes whenever the label does; restarts the scroll on a new track.
@@ -568,11 +580,18 @@ impl SpotifyApplet {
 
         let reset = button::standard("Reset to defaults").on_press(Message::ResetSettings);
 
+        // Filled in at compile time from Cargo.toml, so it always matches the build.
+        let version = text::body(concat!("Version ", env!("CARGO_PKG_VERSION")))
+            .class(cosmic::theme::Text::Custom(dimmed_text))
+            .width(Length::Fill)
+            .align_x(Alignment::Center);
+
         let content = Column::new()
             .spacing(16)
             .push(panel_items)
             .push(appearance)
-            .push(reset);
+            .push(reset)
+            .push(version);
 
         Column::new()
             .spacing(12)

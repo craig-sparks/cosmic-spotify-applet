@@ -6,6 +6,10 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- The applet's version is shown at the bottom of the settings page
+  ([#10](https://github.com/craig-sparks/cosmic-spotify-applet/issues/10)).
+
 ## [0.4.0] - 2026-11-27
 
 ### Added
